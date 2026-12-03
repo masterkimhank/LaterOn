@@ -1426,6 +1426,21 @@ async function resolveProject(projectId) {
   return matched ? { id: matched.id, name: matched.name } : { id: null, name: "等待整理" };
 }
 
+// 又收藏了一次已进回收站的网页：捞回来，而不是回一句「已经添加过了」让人
+// 在库里怎么都找不到。和 mutateItems 的 restore 分支同一套约定——
+// 原归属项目要是已经删了，就清空 projectId，否则恢复出来的条目挂在空气上，
+// 所有项目视图都看不见，只能靠搜索翻出来。
+// 只在真命中回收站条目时读一次项目表，正常收藏路径不受影响。
+async function reviveTrashedItem(existing) {
+  if (!existing.deletedAt) return false;
+  delete existing.deletedAt;
+  if (existing.projectId) {
+    const projects = (await chrome.storage.local.get(PROJECTS_KEY))[PROJECTS_KEY] || [];
+    if (!projects.some((project) => project.id === existing.projectId)) existing.projectId = null;
+  }
+  return true;
+}
+
 // 一条收藏「能拿来认人」的标题。
 // 用户改过标题以后 title 已经不是当初那个了，但 titleAtSave 那份快照还在，
 // 两个都算数——否则「改完标题再从手机版收藏一次」就会多出一条重复。
@@ -1485,9 +1500,7 @@ async function saveItem(item, options = {}) {
     if (index >= 0) {
       const existing = items[index];
       // 命中的是回收站里的那一条：用户又收藏了一次，说明他还要这篇。
-      // 直接把它捞回来，而不是回一句「这个网页已经添加过了」却哪都看不见。
-      const restored = !!existing.deletedAt;
-      if (restored) delete existing.deletedAt;
+      const restored = await reviveTrashedItem(existing);
       const beforeTitle = existing.title;
       const refreshed = mergeDuplicateMetadata(existing, item);
       // 标题被这次抓到的内容换掉了：把原来那条留作快照，
@@ -1753,6 +1766,8 @@ async function runBatchSave({ tabs, source = "shortcut", notifyTabId = null, pro
         const existingIndex = findSameArticleIndex(items, { url: meta.url, title: meta.title });
         if (existingIndex >= 0) {
           const existing = items[existingIndex];
+          // 和单篇收藏同一条规则：命中回收站条目就捞回来，别让它继续 invisible。
+          const restored = await reviveTrashedItem(existing);
           const beforeTitle = existing.title;
           const refreshed = mergeDuplicateMetadata(existing, meta);
           const remembered = existing.title !== beforeTitle ? rememberTitleBeforeReplace(existing, beforeTitle) : false;
@@ -1760,10 +1775,11 @@ async function runBatchSave({ tabs, source = "shortcut", notifyTabId = null, pro
           const target = projectId || null;
           const moved = (existing.projectId || null) !== target;
           if (moved) existing.projectId = target;
-          if (refreshed || remembered || backfilled || moved) {
+          // 捞回本身就改了 deletedAt，必须落盘；否则下一条/别的视图看到的还是回收站条目。
+          if (restored || refreshed || remembered || backfilled || moved) {
             await chrome.storage.local.set(ItemStore.writePatch(items, loaded.details));
           }
-          return { record: existing, duplicated: true, refreshed, moved };
+          return { record: existing, duplicated: true, refreshed, moved, restored };
         }
         const record = {
           id: crypto.randomUUID(),
@@ -1786,11 +1802,11 @@ async function runBatchSave({ tabs, source = "shortcut", notifyTabId = null, pro
         await chrome.storage.local.set(ItemStore.writePatch(items, loaded.details));
         return { record, duplicated: false };
       });
-      const { record, refreshed, moved } = saved;
+      const { record, refreshed, moved, restored } = saved;
       // 这一篇已经落库，进度往前挪一格。重复的也算「处理完了」——
       // 界面上要反映的是「还剩几篇没看完」，不是「新增了几篇」。
       updateSaveProgress(progressId, { phase: "save", done: i + 1, label: pillTitle(record.title) });
-      if (saved.duplicated) {
+      if (saved.duplicated && !restored) {
         duplicated += 1;
         if (isIncomplete(record)) degraded += 1;
         if (refreshed || moved) {
@@ -1814,7 +1830,9 @@ async function runBatchSave({ tabs, source = "shortcut", notifyTabId = null, pro
       if (isIncomplete(record)) degraded += 1;
       // ③ 成功一篇就通知一篇，并顺手更新角标数字（切到别的标签页也看得到进度）。
       await showActionFeedback(`+${added}`, "#2f9e44", 2600);
-      await notify(en ? `Added: ${pillTitle(record.title)}` : `已添加：${pillTitle(record.title)}`);
+      await notify(restored
+        ? (en ? `Restored from trash: ${pillTitle(record.title)}` : `已从回收站恢复：${pillTitle(record.title)}`)
+        : (en ? `Added: ${pillTitle(record.title)}` : `已添加：${pillTitle(record.title)}`));
     }
 
     // 收尾：角标停一会儿再清掉，页面上再补一条总结。

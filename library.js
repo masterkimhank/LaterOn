@@ -342,7 +342,9 @@ function normalizeItems(list) {
 // 否则（增删、改 status / projectId / savedAt / source）回退全量 render。
 
 // 这些字段一变，条目可能在当前筛选里出现/消失，或排序位置改变 → 必须全量。
-const COLLECTION_AFFECTING_FIELDS = ["status", "projectId", "savedAt", "source", "read"];
+// deletedAt 也在内：软删除/恢复不改变数组长度，落到这里会被当成「纯展示字段变化」，
+// 只更新卡片内容、不重算列表——另一视图里那张卡会继续赖着不走，还能被拖拽、标已读。
+const COLLECTION_AFFECTING_FIELDS = ["status", "projectId", "savedAt", "source", "read", "deletedAt"];
 
 // 比较两份数组，返回：
 //   { safe: true, changedIds: Set }   —— 可以只更新这些卡片
@@ -2702,7 +2704,13 @@ async function toggleProjectArchive(id) {
 async function deleteProject(id) {
   const project = projects.find((entry) => entry.id === id);
   if (!project) return;
-  const affected = items.filter((item) => item.projectId === id).length;
+  // 删项目连带删的是「还在项目里的」网页。已经进了回收站的条目不算：
+  // 它们随时可能被恢复，而恢复分支本来就会把「项目已不存在」的归属清空
+  // （见 background.js mutateItems 的 restore），这里只做同一件事，
+  // 不越过回收站直接把条目抹掉——否则「回收站里的东西只由你手动清空」就破了。
+  const inProject = items.filter((item) => item.projectId === id && !item.deletedAt);
+  const trashedInProject = items.filter((item) => item.projectId === id && item.deletedAt);
+  const affected = inProject.length;
   const confirmed = await LaterOnDialog.confirm({
     tone: "danger",
     title: tr("deleteProjectTitle", { name: project.name }),
@@ -2713,8 +2721,11 @@ async function deleteProject(id) {
   });
   if (!confirmed) return;
   projects = projects.filter((entry) => entry.id !== id);
-  const deletedIds = new Set(items.filter((item) => item.projectId === id).map((item) => item.id));
-  items = items.filter((item) => !deletedIds.has(item.id));
+  const deletedIds = new Set(inProject.map((item) => item.id));
+  items = items
+    .filter((item) => !deletedIds.has(item.id))
+    .map((item) => trashedInProject.includes(item) ? { ...item, projectId: null } : item);
+  // 封面与顺序只跟着「真被删的」走；回收站条目的封面要留着，恢复后原样回来。
   covers = Object.fromEntries(Object.entries(covers).filter(([itemId]) => !deletedIds.has(itemId)));
   orders = Object.fromEntries(Object.entries(orders)
     .filter(([scope]) => scope !== id)

@@ -23,8 +23,10 @@ const item = (id, extra) => ({
 });
 
 // ── 纯函数层：diffItemsForIncremental ──────────────────────
-(function testDiff() {
-  const src = fs.readFileSync(path.join(ROOT, "library.js"), "utf8");
+// 收藏库与侧栏各有一份同款实现，两份都要测——漏掉任何一份，那个视图里
+// 删除的卡片就会赖着不走（软删除不改变数组长度，光靠增删判断抓不到）。
+function loadDiff(file) {
+  const src = fs.readFileSync(path.join(ROOT, file), "utf8");
   // 把常量声明和函数一起切出来（函数里引用了 COLLECTION_AFFECTING_FIELDS）。
   const constStart = src.indexOf("const COLLECTION_AFFECTING_FIELDS");
   const fnStart = src.indexOf("function diffItemsForIncremental");
@@ -35,7 +37,12 @@ const item = (id, extra) => ({
   const vm = require("vm");
   const ctx = vm.createContext({});
   vm.runInContext(constSrc + "\n" + fnSrc, ctx);
-  const diff = ctx.diffItemsForIncremental;
+  return ctx.diffItemsForIncremental;
+}
+
+(function testDiff() {
+  const diff = loadDiff("library.js");
+  const diffPanel = loadDiff("sidepanel.js");
 
   const base = [item("a"), item("b"), item("c")];
   const baseObj = (over) => ({ a: item("a"), b: item("b"), c: item("c"), ...over });
@@ -80,6 +87,17 @@ const item = (id, extra) => ({
   const sourceChanged = [item("a", { source: "other.com" }), item("b"), item("c")];
   r = diff(base, sourceChanged);
   check("改 source → 不安全（影响按来源排序）", r.safe === false, JSON.stringify(r));
+
+  // 软删除 / 恢复只改一个字段、数组长度不变，漏判就会让另一视图里的卡片赖着不走。
+  const trashed = [item("a", { deletedAt: now }), item("b"), item("c")];
+  r = diff(base, trashed);
+  check("library：加 deletedAt → 不安全（条目从列表消失）", r.safe === false, JSON.stringify(r));
+  r = diffPanel(base, trashed);
+  check("sidepanel：加 deletedAt → 不安全", r.safe === false, JSON.stringify(r));
+  r = diff(trashed, base);
+  check("library：撤销恢复（摘 deletedAt）→ 不安全（条目重新出现）", r.safe === false, JSON.stringify(r));
+  r = diffPanel(trashed, base);
+  check("sidepanel：撤销恢复 → 不安全", r.safe === false, JSON.stringify(r));
 
   r = diff(null, base);
   check("旧值是 null → 不安全", r.safe === false, JSON.stringify(r));

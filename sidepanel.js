@@ -1641,7 +1641,9 @@ function normalizeItems(list) {
 
 // ── 增量更新 ────────────────────────────────────────────────
 // 与全屏页同款：只有「纯展示字段」变化且无增删时，只更新受影响的卡片。
-const COLLECTION_AFFECTING_FIELDS = ["status", "projectId", "savedAt", "source", "read"];
+// deletedAt 也在内：软删除/恢复不改变数组长度，漏掉就会被判成「纯展示字段变化」，
+// 结果另一视图里的卡片还在原地，甚至连标已读都还能点。
+const COLLECTION_AFFECTING_FIELDS = ["status", "projectId", "savedAt", "source", "read", "deletedAt"];
 function diffItemsForIncremental(oldList, newList) {
   if (!Array.isArray(oldList) || !Array.isArray(newList)) return { safe: false };
   if (oldList.length !== newList.length) return { safe: false };

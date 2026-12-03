@@ -15,6 +15,9 @@ const ROOT = path.resolve(__dirname, "..");
 const html = fs.readFileSync(`${ROOT}/library.html`, "utf8");
 const librarySource = fs.readFileSync(`${ROOT}/library.js`, "utf8");
 const dialogSource = fs.readFileSync(`${ROOT}/dialog.js`, "utf8");
+// 装上真正的 item-store：否则 library.js 会走「不拆分」兜底，writePatch 不碰详情表，
+// 「删项目后孤儿详情有没有被清掉」这条就永远测不到。
+const itemStoreSource = fs.readFileSync(`${ROOT}/item-store.js`, "utf8");
 // 侧栏那套样式的源码：下面有几条「静态断言」用它锁住纯视觉的规矩
 // （jsdom 不做排版，「图钉角标贴在缩略图的哪个角」这种事它永远测不出来）。
 const libraryCss = fs.readFileSync(`${ROOT}/library.css`, "utf8");
@@ -148,6 +151,7 @@ const openMenu = async (id) => {
 const topOf = (index) => ROW_TOP + index * ROW_STEP;
 const midOf = (index) => topOf(index) + ROW_HEIGHT / 2;
 
+window.eval(itemStoreSource);
 window.eval(dialogSource);
 require('./helpers/item-mutation')(window);
 window.eval(librarySource);
@@ -179,6 +183,44 @@ window.eval(librarySource);
   click(document.querySelector(".lod-ok"));
   await pending;
   check("归档的空项目也能删除", !store.laterOnProjects.some(p => p.id === "p1"));
+
+  // 第二轮：项目里同时有活跃条目和回收站条目。
+  // 删项目时前者一起删，后者只摘掉失效的 projectId——它迟早要被恢复，
+  // 恢复分支本来就会做这件事（background.js restore），不能在这里抢先抹掉。
+  const trashedAt = now - 10000;
+  await window.chrome.storage.local.set({
+    laterOnProjects: [mkProject("p9", "含回收站的项目")],
+    laterOnItems: [
+      { id: "live9", title: "活跃", description: "活跃摘要", image: "https://a.com/live.jpg", favicon: "", source: "a.com", projectId: "p9", url: "https://a.com/live", savedAt: now, read: false, status: "unread" },
+      { id: "dead9", title: "已删", description: "已删摘要", image: "https://a.com/dead.jpg", favicon: "", source: "a.com", projectId: "p9", url: "https://a.com/dead", savedAt: now, read: false, status: "unread", deletedAt: trashedAt }
+    ],
+    laterOnItemDetails: {
+      live9: { description: "活跃摘要", image: "https://a.com/live.jpg" },
+      dead9: { description: "已删摘要", image: "https://a.com/dead.jpg" }
+    },
+    laterOnCovers: { live9: "live-cover", dead9: "dead-cover" },
+    laterOnOrder: { p9: ["live9", "dead9"], all: ["live9", "dead9"] },
+    laterOnActiveProject: "p9",
+    laterOnCurrentItem: "live9"
+  });
+  await tick(30);
+  pending = window.deleteProject("p9");
+  await tick(30);
+  const deleteMsg = document.querySelector(".lod-message").textContent;
+  check("确认框只数活跃条目，不把回收站里的算进去", deleteMsg.includes("1 篇网页将一起删除"), deleteMsg);
+  click(document.querySelector(".lod-ok"));
+  await pending;
+  await tick();
+  const left = store.laterOnItems;
+  const rescued = left.find((item) => item.id === "dead9");
+  check("活跃条目跟着项目删掉", !left.some((item) => item.id === "live9"), JSON.stringify(left.map((item) => item.id)));
+  check("回收站条目还在，没被项目删除连坐", !!rescued, JSON.stringify(left.map((item) => item.id)));
+  check("回收站条目摘掉了失效的 projectId", rescued?.projectId === null, String(rescued?.projectId));
+  check("回收站条目的 deletedAt 没被抹掉", rescued?.deletedAt === trashedAt, String(rescued?.deletedAt));
+  check("回收站条目的封面留着", store.laterOnCovers.dead9 === "dead-cover", JSON.stringify(store.laterOnCovers));
+  check("回收站条目的详情留着（恢复后原样回来）", store.laterOnItemDetails?.dead9?.description === "已删摘要", JSON.stringify(store.laterOnItemDetails));
+  check("活跃条目的封面和详情被清掉", !store.laterOnCovers.live9 && !store.laterOnItemDetails?.live9, JSON.stringify(store.laterOnItemDetails));
+
   check("无页面错误", !errors.length, errors.join(" | "));
   if (failures) process.exitCode = 1;
   window.close();

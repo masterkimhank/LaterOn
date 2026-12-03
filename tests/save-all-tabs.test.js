@@ -376,6 +376,33 @@ const check = (label, ok, extra = "") => {
   check("项目已经不存在时，收藏退回「等待整理」", store.laterOnItems.length === 12 && store.laterOnItems.every((i) => (i.projectId || null) === null), `${store.laterOnItems.filter((i) => i.projectId).length} 篇带 projectId`);
   check("也不会再把它记成「上次用过的项目」", !store[LAST_PROJECT_KEY], JSON.stringify(store[LAST_PROJECT_KEY]));
 
+  // ── 第 8 步：收藏一篇已经在回收站里的网页 ────────────────────
+  // 单篇和批量两条路径都要「捞回来」，且原归属项目已删时不能挂在空气上。
+  console.log("\n── 第 8 步：再次收藏回收站里的网页 ──");
+  store.laterOnItems = [
+    { id: "trashed-single", title: "回收站里的单篇", description: "摘要", image: "", favicon: "", source: "site1.com", projectId: "gone-folder", url: "https://site1.com/a", savedAt: 1, read: false, status: "unread", deletedAt: 1000 }
+  ];
+  store.laterOnProjects = []; // 它原来的项目已经删了
+  const revived = await sandbox.saveItem({ title: "回收站里的单篇", url: "https://site1.com/a", source: "site1.com", description: "摘要", image: "" }, { silent: true });
+  check("单篇收藏命中回收站条目 → 报恢复而不是重复", revived.restored === true && revived.updated === true, JSON.stringify(revived));
+  check("单篇捞回后 deletedAt 被摘掉", !('deletedAt' in store.laterOnItems[0]), JSON.stringify(store.laterOnItems[0]));
+  check("单篇捞回后失效的项目归属被清空", (store.laterOnItems[0].projectId || null) === null, String(store.laterOnItems[0].projectId));
+
+  store.laterOnItems = [
+    { id: "trashed-batch", title: "文章二", description: "摘要", image: "", favicon: "", source: "site2.com", projectId: "gone-folder", url: "https://site2.com/b", savedAt: 1, read: false, status: "unread", deletedAt: 2000 }
+  ];
+  store.laterOnProjects = [];
+  const pillsBefore8 = pills.length;
+  // 直接走 runBatchSave：saveAllTabsInWindow 在「关掉选项目」时走的是 saveItem 循环，
+  // 测不到批量分支。这里只喂一条，捞回就算 1 篇新增。
+  const batchResult = await sandbox.runBatchSave({ tabs: [makeTab(2, "https://site2.com/b", "文章二")], notifyTabId: 1, projectId: null });
+  const batchItem = store.laterOnItems.find((item) => item.id === "trashed-batch");
+  check("批量收藏命中回收站条目 → 也捞回来", !!batchItem && !('deletedAt' in batchItem), JSON.stringify(batchItem));
+  check("批量捞回后失效归属被清空", (batchItem?.projectId || null) === null, String(batchItem?.projectId));
+  check("批量捞回算进新增数", batchResult.added === 1 && batchResult.duplicated === 0, JSON.stringify(batchResult));
+  const batchTexts = pills.slice(pillsBefore8).flatMap((p) => (p.items || []).map((msg) => String(msg.text || "")));
+  check("批量捞回给的是「已从回收站恢复」而不是「已添加过」", batchTexts.some((t) => t.startsWith("已从回收站恢复")), batchTexts.join(" | "));
+
   console.log(failures === 0 ? "\n全部检查通过 🎉" : `\n有 ${failures} 项失败`);
   if (failures) process.exitCode = 1;
 })().catch((error) => {
