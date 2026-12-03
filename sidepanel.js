@@ -1595,9 +1595,10 @@ function activeProjectLabel() {
 }
 
 function projectScopeItems(projectId) {
+  // 回收站里的不算在内：它们只是还留着旧 projectId，不属于这个范围。
   return projectId === "unfiled"
-    ? items.filter((item) => !item.projectId)
-    : items.filter((item) => item.projectId === projectId);
+    ? items.filter((item) => !item.deletedAt && !item.projectId)
+    : items.filter((item) => !item.deletedAt && item.projectId === projectId);
 }
 
 function syncCloseTabsButton() {
@@ -1713,7 +1714,9 @@ function saveSlimCache() {
   cacheSaveTimer = setTimeout(() => {
     cacheSaveTimer = null;
     try {
-      const json = JSON.stringify(items.filter((item) => !archivedProjectIds.has(item.projectId)).slice(0, CACHE_PREVIEW_LIMIT));
+      // 回收站条目不进快照：它们不是侧栏该显示的内容，占着前 12 个槽位会让
+      // 冷启动第一屏明明有收藏却空着，直到 storage 读回才纠正。
+      const json = JSON.stringify(items.filter((item) => !item.deletedAt && !archivedProjectIds.has(item.projectId)).slice(0, CACHE_PREVIEW_LIMIT));
       if (json.length < 2000000) localStorage.setItem(CACHE_KEY, json);
       else localStorage.removeItem(CACHE_KEY);
     } catch { /* localStorage 用不了就算了，不影响正常功能 */ }

@@ -58,6 +58,20 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 30));
   await new Promise((resolve) => listeners.runtime[0]({ type: "SAVE_READING_POSITION", itemId: "a", y: 965 }, {}, resolve));
   check("后台只保存纵向像素位置", store.laterOnReadingPositions.a === 965, JSON.stringify(store.laterOnReadingPositions));
 
+  // 软删除的条目还留在 laterOnItems 里，只是打了 deletedAt——按 URL 命中时
+  // 必须把它当成「不存在」，否则已删网页还会恢复旧滚动位置。
+  store.laterOnItems = [{ id: "a", url: "https://example.com/article?utm_source=x", title: "A", deletedAt: 1000 }];
+  injected.length = 0;
+  sent.length = 0;
+  listeners.updated(tab.id, { status: "complete" }, tab);
+  await tick();
+  check("回收站里的网页不注入位置脚本", injected.length === 0, JSON.stringify(injected));
+  check("也不会告诉网页从旧位置继续读", sent.length === 0 || sent.at(-1)?.message?.itemId === null, JSON.stringify(sent));
+
+  let saved = null;
+  await new Promise((resolve) => listeners.runtime[0]({ type: "SAVE_READING_POSITION", itemId: "a", y: 1234 }, {}, (reply) => { saved = reply; resolve(reply); }));
+  check("回收站条目不再接受新位置", saved?.ok === false && store.laterOnReadingPositions.a !== 1234, `${JSON.stringify(saved)} / y=${store.laterOnReadingPositions.a}`);
+
   store.laterOnItems = [];
   listeners.storage.forEach((fn) => fn({ laterOnItems: { newValue: [] } }, "local"));
   await tick();

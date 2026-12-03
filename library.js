@@ -1289,9 +1289,17 @@ function customOrderComparator(scopedItems) {
 }
 
 function render() {
+  // 软删除后条目仍留在 items 里（只打了 deletedAt），旧判断「id 还在数组里」就没用了。
+  // 切出回收站时先前多选的 id 必须清掉，否则批量「标已读 / 移到项目」会改到已删条目。
+  let selectionChanged = false;
   for (const id of selectedIds) {
-    if (!items.some((entry) => entry.id === id)) selectedIds.delete(id);
+    const entry = items.find((candidate) => candidate.id === id);
+    if (!entry || (activeProject === "trash") !== !!entry.deletedAt) {
+      selectedIds.delete(id);
+      selectionChanged = true;
+    }
   }
+  if (selectionChanged) updateSelectionUI();
   syncViewUI();
   if (isBoardView()) { renderBoards(); return; }
   renderCardsView();
@@ -1671,12 +1679,13 @@ async function editBoard(projectId) {
   // 备选封面 = 这个项目里所有「能解析出图」的收藏，最新的排前面。
   // 只给有图的：没图的挑上去也拼不出东西。（最多列 48 张，够挑的了。）
   const candidates = items
-    .filter((item) => (item.projectId || "") === projectId && resolveImage(item))
+    .filter((item) => !item.deletedAt && (item.projectId || "") === projectId && resolveImage(item))
     .sort((a, b) => (Number(b.savedAt) || 0) - (Number(a.savedAt) || 0))
     .slice(0, 48)
     .map((item) => ({ id: item.id, src: resolveImage(item), title: item.title || item.url || "" }));
   // 已经挑过的（按顺序），顺手把已经不存在的收藏剔除——存储里别留着死 id。
-  const pickAlive = (list) => (Array.isArray(list) ? list : []).filter((id) => items.some((item) => item.id === id));
+  // 回收站里的也算「不在」：已删条目不该继续当项目门面，恢复回来它会重新入选。
+  const pickAlive = (list) => (Array.isArray(list) ? list : []).filter((id) => items.some((item) => item.id === id && !item.deletedAt));
   const storedPick = pickAlive(project.coverPick);
   // 当前显示的那张到底是怎么来的，决定封面栏的说明文案。
   const source = storedCover ? "custom" : storedPick.length ? "picked" : shownCover ? "auto" : "none";
@@ -2585,7 +2594,7 @@ function endFolderDrag() {
 function projectCoverFor(projectId) {
   const project = projects.find((entry) => entry.id === projectId);
   if (project?.cover) return project.cover;
-  const inProject = items.filter((entry) => (entry.projectId || "") === projectId);
+  const inProject = items.filter((entry) => !entry.deletedAt && (entry.projectId || "") === projectId);
   // resolveImage 兼容三种来源：本地上传的封面（local://<id> 指针）、旧的 data: 内联、远程 URL。
   // 挑过的就按挑的顺序找第一张能用的——和图板上「第 1 张占大格」保持一致。
   for (const id of (Array.isArray(project?.coverPick) ? project.coverPick : [])) {
@@ -3007,6 +3016,9 @@ function projectPickerFolders() {
   const counts = new Map();
   let unfiled = 0;
   for (const entry of items) {
+    // 回收站里的条目不算进项目/等待整理的数量：这里显示的是「搬过去之后有多少篇」，
+    // 把已删的算进去会让人以为自己漏看了什么。
+    if (entry.deletedAt) continue;
     if (entry.projectId) counts.set(entry.projectId, (counts.get(entry.projectId) || 0) + 1);
     else unfiled += 1;
   }
@@ -3084,8 +3096,10 @@ async function closeOpenTabs(itemsToClose) {
 // 场景：一个专题读完了，浏览器里还摊着十几篇它的标签页；想一次收干净，
 // 又不想把收藏库里整理好的这批条目一起删掉。
 function projectScopeItems(projectId) {
-  if (projectId === "unfiled") return items.filter((item) => !item.projectId);
-  return items.filter((item) => item.projectId === projectId);
+  // 回收站里的条目只是还留着 projectId 的历史值，它们不属于任何「还开着的项目」。
+  // 点「只关标签页不删收藏」时不能顺手把它们的标签页也关了。
+  if (projectId === "unfiled") return items.filter((item) => !item.deletedAt && !item.projectId);
+  return items.filter((item) => !item.deletedAt && item.projectId === projectId);
 }
 
 async function closeProjectTabs(projectId) {

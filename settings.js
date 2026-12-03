@@ -473,10 +473,15 @@ function isImportableItem(item) {
   if (!item || typeof item !== "object" || typeof item.id !== "string" || !item.id) return false;
   try {
     const url = new URL(item.url);
-    return url.protocol === "http:" || url.protocol === "https:";
+    if (url.protocol !== "http:" && url.protocol !== "https:") return false;
   } catch {
     return false;
   }
+  // 和同步内核 webdav-sync-core.js 的 validValue 同一条规矩。缺了它，一个写坏的
+  // deletedAt（比如 "oops"）能导进来，之后同步时整份数据被判脏、所有设备都不同步；
+  // 界面上它还会因为真值判断被当成「已删」，活跃列表和回收站里都找不到。
+  if (item.deletedAt != null && !(Number.isSafeInteger(item.deletedAt) && item.deletedAt >= 0)) return false;
+  return true;
 }
 
 init();

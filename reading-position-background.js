@@ -14,7 +14,8 @@
       const tab = suppliedTab?.id === tabId ? suppliedTab : await chrome.tabs.get(tabId);
       if (!tab?.id || !isWebUrl(tab.url)) return false;
       const stored = await chrome.storage.local.get([ITEMS_KEY, POSITIONS_KEY, SETTINGS_KEY]);
-      const item = (stored[ITEMS_KEY] || []).find((entry) => normalizeUrl(entry.url) === normalizeUrl(tab.url));
+      // 已进回收站的网页不当「正在读」：不恢复旧滚动位置，也不给它写新位置。
+      const item = (stored[ITEMS_KEY] || []).find((entry) => !entry.deletedAt && normalizeUrl(entry.url) === normalizeUrl(tab.url));
       if (!item) {
         await chrome.tabs.sendMessage(tab.id, { type: "LATERON_READING_POSITION_INIT", itemId: null }).catch(() => {});
         return false;
@@ -43,7 +44,7 @@
     const y = Math.max(0, Math.round(Number(rawY) || 0));
     writeQueue = writeQueue.catch(() => {}).then(async () => {
       const stored = await chrome.storage.local.get([ITEMS_KEY, POSITIONS_KEY]);
-      if (!(stored[ITEMS_KEY] || []).some((item) => item.id === itemId)) return false;
+      if (!(stored[ITEMS_KEY] || []).some((item) => item.id === itemId && !item.deletedAt)) return false;
       const positions = { ...(stored[POSITIONS_KEY] || {}) };
       if (Math.abs(Number(positions[itemId] || 0) - y) < 8) return true;
       positions[itemId] = y;

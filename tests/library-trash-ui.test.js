@@ -141,6 +141,24 @@ const visible = (el) => !!el && !el.hidden && !el.closest("[hidden]");
     && !visible(document.querySelector("#bulkProject")));
   check("「退出多选」以外的勾选机制照常（能选中才谈得上批量恢复）", visible(document.querySelector("#selectMode")));
 
+  // 软删除后条目还留在 items 里，旧判断「id 还在数组里」清不掉选择。
+  // 切出回收站时必须清掉，否则后面的批量「标已读 / 移到项目」会改到已删条目。
+  // 选中数体现在 #bulkCount 上，不必去读模块级的 selectedIds（eval 也读不到）。
+  const selectedCount = () => Number(String(document.querySelector("#bulkCount")?.textContent || "").match(/\d+/)?.[0] || 0);
+  click(document.querySelector("#selectMode"));
+  await tick(20);
+  click(cardOf("gone1"));
+  click(cardOf("gone2"));
+  await tick(20);
+  check("（准备）回收站里选中了两篇", selectedCount() === 2, String(selectedCount()));
+  click(document.querySelector('.project-nav[data-project="unfiled"]'));
+  await tick(60);
+  check("切出回收站后已删条目的选择被清掉", selectedCount() === 0, String(selectedCount()));
+  click(entry());
+  await tick(60);
+  click(document.querySelector("#selectMode"));
+  await tick(20);
+
   console.log("\n── ③ 恢复一篇：回到主列表，其余不动 ──");
   const restored = await window.eval("restoreItems(['gone1'])");
   await tick(80);

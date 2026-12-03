@@ -599,7 +599,8 @@ chrome.omnibox?.onInputEntered?.addListener((text, disposition) => {
     const value = String(text || "").trim();
     if (isWebUrl(value)) {
       const stored = await chrome.storage.local.get(STORAGE_KEY);
-      const item = (stored[STORAGE_KEY] || []).find((entry) => normalizeUrl(entry.url) === normalizeUrl(value));
+      // 和联想建议列表（omniboxMatches）同一条规矩：回收站里的不算「正在读」。
+      const item = (stored[STORAGE_KEY] || []).find((entry) => !entry.deletedAt && normalizeUrl(entry.url) === normalizeUrl(value));
       if (item && isWebUrl(item.url)) {
         await chrome.storage.local.set({ [CURRENT_ITEM_KEY]: item.id });
         await openFromOmnibox(item.url, disposition);
@@ -1489,11 +1490,13 @@ function findSameArticleIndex(items, candidate) {
 }
 
 // 这一批标签页里，有多少个是已经收藏过的（同一篇只算一个）。
+// 回收站里的不算：那个浮层里说「已收藏 N 篇」是为了让人知道会搬哪几篇，
+// 已删的在库里根本看不见，算进去只会让人以为漏看了什么。
 function countAlreadySaved(items, tabs) {
   const hit = new Set();
   for (const tab of tabs) {
     const index = findSameArticleIndex(items, { url: tab?.url, title: tab?.title });
-    if (index >= 0) hit.add(index);
+    if (index >= 0 && !items[index].deletedAt) hit.add(index);
   }
   return hit.size;
 }
