@@ -1,7 +1,7 @@
 # 改进记录（本分支相对上游的工程记录）
 
 - 上游基线：**1.66.1**（提交 `a1a5313`，MIT，作者 yiiiii）
-- 本分支当前：**1.76.0**（fork 基线提交 `5270ebe`）
+- 本分支当前：**1.77.0**（fork 基线提交 `5270ebe`）
 - 与 `CHANGELOG.md` 的分工：CHANGELOG 是**面向使用者**的发布说明（发生什么变化、怎么用）；本文件是**面向维护者**的工程记录，写清「为什么改、根因在哪、动了哪些文件、怎么验证」。
 - 分支用法、提交规范、与上游同步的办法，见 `FORK.md`。
 
@@ -34,10 +34,15 @@
 | — | 2026-11-08 | 修 bug | 两个窗口的「待确认批次」不再互相覆盖（原来先窗口点确认会收到后窗口的网页） | `background.js` `tests/multi-window-batch.test.js` `tests/save-all-tabs.test.js` `tests/save-single-page.test.js` `scripts/repro-multi-window-batch.js` | `multi-window-batch.test.js`（37 项） |
 | 1.76.0 | 2026-11-08 | 发版 | 把 2026-11-05 / 11-08 那批改动合成一版发出去（自动更新提示 / 迁移先确认 / 多窗口修复）；`version.json` 第一次随 Release 上传 | `manifest.json` `CHANGELOG.md` `README.md` `FORK.md` `tests/background-modules.test.js` | 单测 83/83、e2e 6/6 |
 | — | 2026-11-14 | 新功能 | 回收站：删除改成软删除，可撤销 / 恢复 / 彻底删除 | `background.js` `webdav-sync-core.js` `library.*` `sidepanel.*` `i18n.js` `item-store.js`（未动，复用） | `trash.test.js`（27 项）、`library-trash-ui.test.js`（34 项） |
+| — | 2026-12-03 | 修 bug | 回收站带出来的 4 个 P1：删项目连坐已删条目、批量收藏不捞回、恢复不校验失效归属、跨视图增量漏判 | `library.js` `sidepanel.js` `background.js` | `project-delete.test.js`、`save-all-tabs.test.js`、`incremental-update.test.js` 追加 |
+| — | 2026-12-03 | 修 bug | 存量：`CLEAN_ALARM` 每次 SW 唤醒都重建，12 小时变每 2 分钟 | `background.js` `tests/auto-clean.test.js` | `auto-clean.test.js` 追加 2 项 |
+| — | 2026-12-03 | 修 bug | 回收站带出来的 8 个 P2：8 处「列/数/认条目」补 `deletedAt` 过滤 | `library.js` `sidepanel.js` `background.js` `settings.js` `reading-position-background.js` | `trash-filter-p2.test.js`（21 项）等 |
+| — | 2026-12-03 | 修 bug | 存量：MAIN world 翻译状态挂在 window 上，页面脚本可干扰 | `content-translation.js` | `translation-isolation.test.js`（9 项） |
+| 1.77.0 | 2026-12-03 | 发版 | 回收站 + 上述 14 处缺陷修复合成一版 | `manifest.json` `CHANGELOG.md` `IMPROVEMENTS.md` | 单测 87/87、e2e 6/6 |
 
 ---
 
-## 未发布 — 回收站（软删除 + 撤销）（2026-11-14）
+## 1.77.0 — 回收站（软删除 + 撤销）（2026-11-14）
 
 **为什么**：删除是唯一一个「点错就没有第二次机会」的动作。确认框上写着「删除后无法恢复」，
 而它也确实立刻把条目、封面、摘要一起抹掉了——误删一篇正在读的长文，代价是重新去找。
@@ -1421,6 +1426,38 @@ YouTube 视频 ID），对「同一篇内容挂着两个结构上完全不同的
 - 反证：把第 1、2 处的 `writePatch` 改回「只写索引」→ `details-safety.test.js` 4 条断言红、退出码 1；
   从 `RUNTIME_FILES` 删掉 `item-store.js` → 白名单校验报红（`item-store.js`）；
   `revealItem` 直接 `return false` → `library-load-more.test.js` 2 条红。
+
+---
+
+## 1.77.0 发版前缺陷审计与修复（2026-12-03）
+
+**为什么单独一轮**：回收站上线后，一批旧代码仍在按「删除 = 从数组里消失」的假设工作——
+软删除只打标记、条目还在数组里，于是所有按 projectId / URL 认条目的地方都还能认出它。
+另有一处是存量问题，和 `ensureUpdateAlarm` 的注释直接冲突却一直没人发现。
+两路只读审计（软删除连锁 / MV3 架构）共定位 14 个可实证缺陷，关键处逐条在源码里复核过。
+
+**四个主题提交**
+
+| 提交 | 范围 | 根因与改法 |
+|---|---|---|
+| `2c68c04` | 4 个 P1 | ① `deleteProject` 把项目里已软删的条目一起硬删，越过 purge 且不可逆 → 只硬删活跃条目，已删的摘掉失效 projectId、保留封面详情（和 restore 同一约定）；② 批量收藏命中回收站条目不捞回、③ 单篇捞回不校验失效项目 → 抽 `reviveTrashedItem()` 两条路径共用，捞回算「新增」并给专用提示；④ `deletedAt` 不在 `COLLECTION_AFFECTING_FIELDS` → 两视图都补上，否则跨视图增删被当成纯展示变化，另一屏的卡片赖着不走。 |
+| `84a5bf9` | 1 个存量 P1 | `CLEAN_ALARM` 顶层无条件 `alarms.create`，同名 create 的语义是取消并重建，SW 每次唤醒都重置成 2 分钟后，12 小时周期永远到不了 → 照 `ensureUpdateAlarm` 的样子先 `get` 再 `create`。 |
+| `e8ad5e6` | 8 个 P2 | 项目封面 / 编辑项目封面候选 / pickAlive、项目选择器计数、`countAlreadySaved`、两视图关标签页范围、地址栏直接输 URL、侧栏秒开缓存、阅读位置注入与写回、导入校验——全部补 `deletedAt` 过滤；导入校验与同步内核 `validValue` 口径对齐，坏值不许进门。另：`render()` 切视图时清 `selectedIds`，否则回收站里的选择会带到批量操作里。 |
+| `6787b9e` | 1 个存量 P2 | MAIN world 的 `window.__laterOnTranslationRun` 是明文开关，页面脚本可置 `cancelled` 掐断翻译、预置 `active` 骗出「恢复原文」→ 状态移进闭包，跨调用只从 DOM 推断（译文元素、状态条的 running 标记），脚本包进 IIFE 不再挂全局函数。 |
+
+**验证**
+
+- `node scripts/test-all.js` → **87/87**，56 秒（新增 `trash-filter-p2.test.js` 21 项、`translation-isolation.test.js` 9 项；`project-delete` / `save-all-tabs` / `incremental-update` / `auto-clean` / `reading-position-background` / `library-trash-ui` 共追加约 25 项）。
+- `node scripts/test-e2e.js` → 6/6 spec，138 秒。
+- 反证四次：移走两处 `deletedAt` 字段表 → 4 条红；`ensureCleanAlarm` 改回无条件 create → `create 次数 2 → 3`；去掉项目计数与浮层计数的过滤 → 3 条红；把两个全局状态挂回去 → 2 条红。每次恢复后全绿。
+- 真 Chromium 核对：项目里同时有活跃与已删条目时，删项目确认框只数 1 篇、删完活跃篇消失、已删篇 `projectId` 清空且仍在回收站、封面与详情保留。
+
+**踩到的坑**
+
+1. 反证 `CLEAN_ALARM` 第一版没报红：测试桩的 `alarms.create` 只记数组不记次数，同名覆盖后 `periodInMinutes` 还是 720，断言看不出重建。桩补 `createCount` 才抓到。
+2. 同一处测试用 `vm.runInContext` 在同一上下文重跑整个 `background.js` 会 `SyntaxError: Identifier already declared`——真 SW 重启是丢弃旧上下文，得新建一个 sandbox 但共享 alarms / store 状态。
+3. `library-trash-ui` 里想用 `window.eval("selectedIds")` 读模块级变量读不到（`const` 不挂 window）；改用界面上的 `#bulkCount` 作为可观测点。同时 `render()` 清了选择却没刷新 UI，补了 `updateSelectionUI()` 才让界面数字跟着变。
+4. `translation-isolation` 的 jsdom 桩缺 `innerText`，所有段落被当成空文本过滤掉；补 `HTMLElement.prototype.innerText` 才行。等待条件一律用 `waitUntil`，不用固定 `tick`。
 
 ---
 
