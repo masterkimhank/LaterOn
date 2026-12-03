@@ -32,7 +32,16 @@ const mockChrome = {
     onChanged: { addListener(fn) { listeners.onStorageChanged = fn; } }
   },
   alarms: {
-    create(name, info) { alarms.push({ name, info }); },
+    createCount: 0,
+    create(name, info) {
+      mockChrome.alarms.createCount += 1; // 同名 create 也是一次「取消并重建」，次数要能看见
+      const existing = alarms.find((a) => a.name === name);
+      if (existing) { Object.assign(existing, info); return; }
+      alarms.push({ name, info });
+    },
+    // service worker 每次唤醒都会重跑顶层代码。这里必须像真 Chrome 一样返回已有闹钟，
+    // 否则「先 get 再 create」的防重建就测不出来。
+    get(name) { return Promise.resolve(alarms.find((a) => a.name === name)); },
     onAlarm: { addListener(fn) { listeners.onAlarm = fn; } }
   },
   contextMenus: { removeAll(cb) { if (typeof cb === "function") cb(); }, create() {}, onClicked: { addListener() {} } },
@@ -66,6 +75,8 @@ const sandbox = {
 };
 vm.createContext(sandbox);
 vm.runInContext(code, sandbox, { filename: "background.js" });
+// 顶层两个 ensure*Alarm() 是 async，create 落在微任务里，得让事件循环转一圈再断言。
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 // 触发一次清除：模拟「设置变了」→ 后台立刻按新设置扫一遍。
 async function purge() {
@@ -77,10 +88,24 @@ const ago = (days) => Date.now() - days * DAY;
 const item = (id, extra = {}) => ({ id, title: id, url: `https://x.com/${id}`, savedAt: ago(400), status: "unread", ...extra });
 
 async function run() {
+  await settle();
   console.log("── ① 定时与触发器 ──");
   check("后台注册了自动清除的定时任务", alarms.some((a) => a.name === "laterOnAutoClean"), JSON.stringify(alarms[0]?.info));
   check("监听了设置变化（改天数立即生效）", typeof listeners.onStorageChanged === "function");
   check("监听了定时任务触发", typeof listeners.onAlarm === "function");
+
+  // 闹钟被触发 → SW 醒来 → 顶层代码在一个全新的上下文里重跑（真 Chrome 就是如此，
+  // 旧上下文整个丢弃）。同名 alarms.create 会取消并重建，无条件 create 会把
+  // 12 小时的周期重置成 2 分钟后，变成每 2 分钟扫一次全库。
+  const cleanBefore = alarms.find((a) => a.name === "laterOnAutoClean");
+  const createCountBefore = mockChrome.alarms.createCount;
+  const sandbox2 = { ...sandbox };
+  vm.createContext(sandbox2);
+  vm.runInContext(code, sandbox2, { filename: "background.js (service worker 重启)" });
+  await settle();
+  check("SW 重启后不重建自动清除闹钟", mockChrome.alarms.createCount === createCountBefore, `create 次数 ${createCountBefore} → ${mockChrome.alarms.createCount}`);
+  const cleanAfter = alarms.find((a) => a.name === "laterOnAutoClean");
+  check("原有 12 小时周期没被重置成 2 分钟", cleanAfter?.info?.periodInMinutes === cleanBefore?.info?.periodInMinutes, JSON.stringify(cleanAfter?.info));
 
   console.log("\n── ② 默认 30 天：过期的删、没到期的留 ──");
   {

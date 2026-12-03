@@ -803,8 +803,19 @@ if (chrome.alarms) {
     if (alarm?.name === CLEAN_ALARM) purgeExpiredItems().catch(() => {});
     if (alarm?.name === UPDATE_ALARM) checkForUpdate().catch(() => {});
   });
-  chrome.alarms.create?.(CLEAN_ALARM, { delayInMinutes: 2, periodInMinutes: 720 });
 }
+// 和更新检查同一条规矩：同名 create 会「取消并重建」闹钟，而 service worker 一天
+// 被事件唤醒几十次。原来这里在顶层无条件 create，等于每次唤醒都把首次触发重置成
+// 2 分钟后——alarm 触发→唤醒 SW→再建一个 2 分钟后的→再触发，12 小时的周期永远
+// 到不了，变成每 2 分钟扫一次全库。必须先 get，已经有了就不动。
+async function ensureCleanAlarm() {
+  try {
+    const existing = await chrome.alarms?.get?.(CLEAN_ALARM);
+    if (existing) return;
+    await chrome.alarms?.create?.(CLEAN_ALARM, { delayInMinutes: 2, periodInMinutes: 720 });
+  } catch { /* 没有 alarms 就跳过：storage 变化时还会顺带清一次 */ }
+}
+ensureCleanAlarm();
 // 更新检查的闹钟别每次唤醒都重建：同名 create 会把周期重置，而 service worker
 // 一天会被唤醒几十次——那样 24 小时的闹钟可能永远等不到下一次。
 async function ensureUpdateAlarm() {
