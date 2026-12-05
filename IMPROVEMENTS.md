@@ -38,7 +38,49 @@
 | — | 2026-12-03 | 修 bug | 存量：`CLEAN_ALARM` 每次 SW 唤醒都重建，12 小时变每 2 分钟 | `background.js` `tests/auto-clean.test.js` | `auto-clean.test.js` 追加 2 项 |
 | — | 2026-12-03 | 修 bug | 回收站带出来的 8 个 P2：8 处「列/数/认条目」补 `deletedAt` 过滤 | `library.js` `sidepanel.js` `background.js` `settings.js` `reading-position-background.js` | `trash-filter-p2.test.js`（21 项）等 |
 | — | 2026-12-03 | 修 bug | 存量：MAIN world 翻译状态挂在 window 上，页面脚本可干扰 | `content-translation.js` | `translation-isolation.test.js`（9 项） |
+| — | 2026-12-06 | 修 bug | 二轮审计 15 项 + 连带 1 项：批量永久删除可误触、同步时钟用导出时间、浮层监听泄漏、导入/清空绕过写队列等 | `library.css` `library.js` `settings.css` `settings.js` `sidepanel.js` `picker-ui.js` `content-translation.js` `webdav-sync*.js` `background.js` `backup-import.js`（新） | `picker-reopen.test.js`、`backup-import.test.js`、`ui-settings-sync.test.js`（新）；8 个既有测试追加 |
 | 1.77.0 | 2026-12-03 | 发版 | 回收站 + 上述 14 处缺陷修复合成一版 | `manifest.json` `CHANGELOG.md` `IMPROVEMENTS.md` | 单测 87/87、e2e 6/6 |
+
+---
+
+## 未发布 — 二轮缺陷审计：15 项 + 1 项连带（2026-12-06）
+
+上一轮（1.77.0）修完 14 项后重新按「逐行核对 + 最小复现」审了一遍。基线 `test-all` 87/87 全绿，说明下面这些全在原有测试覆盖之外。三个最小复现实验（LWW、浮层监听、CSS `[hidden]`）在修复前全部报红。
+
+### A. 数据安全（P0/P1）
+
+- **批量「彻底删除」在普通视图可见可点。** 根因是 `.bulk-actions button{display:inline-flex}` 压过了浏览器给 `[hidden]` 的默认 `display:none`，且 `bulkPurge()` 只判断 `selectedIds.size`、不判断视图。改法两道防线：`library.css` 补 `.bulk-actions button[hidden]{display:none}`；`library.js` 抽 `inTrashView()`，批量更新 / 移动 / 删除 / 打开 / 恢复 / 彻底删除全部按视图守卫。真 Chromium 复现：修复前隐藏按钮 computed `display:flex`。测试 `library-trash-ui.test.js` ⑧ 直接点「隐藏的」彻底删除，断言数据未被抹。
+- **同步用 `payload.exportedAt` 当远端 LWW 时钟。** 整份备份只有一个导出时间，A 10 点改、12 点导出会把旧内容盖成 12 点，反超 B 11 点的修改。改法：`webdav-sync-core.js` 新增 `snapshot()` / `restoreSnapshot()`，上传时带逐条 `stamps`；读远端优先按原始时钟恢复，没有 `stamps` 的旧文件才退回导出时刻；文件被手工加过、没有时钟的条目用导出时刻兜底（不丢）。测试 `webdav-sync-core.test.js` 6.5 步；反证：`restoreSnapshot` 直接 `return null` 会精确红在「保留原始时钟」。
+- **浮层重复打开只 `stale.remove()`，不调旧 `close()`。** 旧实例的 keydown 仍挂在 window 上，一次回车两次 `onPick`。改法：`picker-ui.js` 记 `activeClose`，新浮层打开前先让旧实例走完整 `close()`；`close()` 里清引用。测试 `picker-reopen.test.js`（jsdom 实测一次 Enter 一次回调）。
+- **导入 / 清空整表写绕过 `queueItemWrite`。** 设置页直接 `storage.local.set` 会和 WebDAV 提交的「读最新 → 合并 → 整表写回」互相覆盖。改法：新增 `backup-import.js`（纯合并逻辑）与后台 `importBackup()` / `wipeAllItems()`，两者都排进 `queueItemWrite`；清空改为一次 `set` 写完（不再 `remove` + `set` 留半空状态）；设置页只发 `IMPORT_BACKUP` / `WIPE_ALL` 消息。`build-release.py` 白名单补 `backup-import.js`（不在 manifest 里，漏了就是装上才炸）。测试 `backup-import.test.js`（含结构性断言：函数体必须含 `queueItemWrite`）。
+
+### B. 后台 P2
+
+- 检查更新 `await fetch` 期间持旧 `state` 引用，完成后覆盖用户刚写入的 `ignored`。改法：保存前重新 `readUpdateState()`，以最新 `ignored` 为准。测试 `update-flow.test.js` 用 `delay` 制造窗口。
+- `testConnection` 的 `finally` 清理 DELETE 失败会抛错，盖掉「连接是通的」。改法：清理改为 best-effort，不抛。测试 `webdav-sync-transport.test.js` 第 6 步（DELETE 403 仍返回 ok）。
+- 浮层 `runId` 存在 SW 内存，回收后从 1 重算，页面残留更大的值会拒收 payload。改法：`runId = Math.max(Date.now(), previous + 1)`。测试 `save-all-tabs.test.js` 断言时间戳量级且单调。
+- 浮层注入失败时 `session` 里的待确认批次未清，残留 10 分钟。改法：失败分支 `remove(pendingKeyFor(batchWindowId))`。测试同文件。
+- `createProject` 读-改-写未串行，并发新建不同项目互相覆盖。改法：包进 `queueItemWrite`。测试同文件并发两次。
+
+### C. 界面 P2
+
+- `settings.css` 的 `.setting-row{display:flex}` 无 `[hidden]` 兜底，诊断区错误行常驻空白。补 `.setting-row[hidden]{display:none}`。
+- 切语言只 reload 设置页。改法：库页 / 侧栏在 `SETTINGS_KEY` 的 onChanged 里检测 `language` 真变化，重新 `getLanguage` + `applyStatic` + 重绘。测试 `ui-settings-sync.test.js`。
+- 库页 `settings` 变量从未赋值，浮层永远传 `theme:"system"`。改法：`settings = userSettings` 并在 onChanged 里同步。测试同上（断言浮层收到 `dark`）。
+- 库页收到跨界面切项目的 storage 回声时不清搜索词 / 范围（本地点击会清）。改法：回声分支补 `clearSearch()` + `resetSearchScope()`。测试 `library-search-scope.test.js` 追加。
+- 侧栏搜索不含 `url`，与库页结果不一致。改法：haystack 补 `item.url`。测试 `panel-search.test.js` 追加。
+- 翻译状态条的自动隐藏定时器会删掉下一次复用的同一节点；且结束前先删了自己的 `running` 标记，导致 `stillRunning()` 恒假，成功文案和「没生成译文」的报错都走不到。改法：先判 `stillRunning()` 再删标记；在节点上记 `dataset.statusSeq`，定时器到点发现序号变了就不删（跨脚本注入，`clearTimeout` 清不掉上一次闭包的定时器）。测试 `translation-isolation.test.js` ⑤。
+
+### 踩坑
+
+- `[hidden]` 兜底这条老坑又中了两次（批量按钮、设置页诊断行）。凡是作者样式写了 `display`，就必须同规则补 `[hidden]`。
+- 翻译脚本每次 Alt+2 都是新注入的新闭包，变量不跨次保留；跨次状态只能放 DOM，且要带「版本号」语义，不能只靠 clearTimeout。
+- 测试桩模拟「另一台设备写文件」时只 push items、不更新 `stamps`，新版读端会把它当无时钟条目——正好验证了 fallback 分支；不要因此把 `restoreSnapshot` 收紧成「缺 stamp 就丢」。
+- 后台体积预算 129000 → 133000（导入/清空两个整表操作约 2.2KB），网页内大函数仍不许搬回来。
+
+### 验证
+
+单测 90 个文件 90/90 通过（新增 `picker-reopen` / `backup-import` / `ui-settings-sync`，8 个既有测试追加断言）；e2e 6/6；三次反证分别精确红在「普通视图永久删除」「保留原始时钟」「状态条被误删」，恢复后全绿。
 
 ---
 
