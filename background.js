@@ -1,4 +1,4 @@
-importScripts("item-store.js", "url-utils.js", "reading-position-background.js", "webdav-sync-core.js", "webdav-directory.js", "webdav-sync.js", "update-check.js", "migration-plan.js");
+importScripts("item-store.js", "url-utils.js", "backup-import.js", "reading-position-background.js", "webdav-sync-core.js", "webdav-directory.js", "webdav-sync.js", "update-check.js", "migration-plan.js");
 const normalizeUrl = LaterOnUrl.normalize;
 // url-utils.js 和 background.js 一起打包，这三个函数一定在。这里给出一份保底，
 // 是为了让「只注入了 normalize 的测试桩」退化成「只按网址去重」（与旧行为一致），
@@ -445,8 +445,13 @@ async function checkForUpdate({ force = false } = {}) {
     if (state.checkedAt && Date.now() - state.checkedAt < UPDATE_INTERVAL) return { skipped: "recent" };
   }
   const latest = await fetchLatestRelease();
+  // 等网络这段时间里，用户可能点了「忽略此版本」。readUpdateState 拿到的是
+  // 已替换过的新缓存；不重新读一次，下面的展开会用旧 state 把 ignored 覆盖掉，
+  // 那个版本下次还会弹出来。
+  const fresh = await readUpdateState();
   await saveUpdateState({
     ...state,
+    ignored: fresh.ignored,
     checkedAt: Date.now(),
     error: latest ? "" : "unreachable",
     // 没查到就保留上一次的结果：断网时不该把「有新版本」这个已经知道的事实抹掉。
@@ -951,6 +956,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   // 网页里的选项目浮层点了「新建」：统一由后台写库，保证数据和收藏库一致。
   if (message.type === "CREATE_PROJECT") {
     createProject(message.name)
+      .then(sendResponse)
+      .catch((error) => sendResponse({ ok: false, error: error.message }));
+    return true;
+  }
+  // 设置页的「导入备份 / 清空所有收藏」：整表写必须走后台队列，
+  // 不能在页面里直接 set，否则会和正在进行的同步互相覆盖。
+  if (message.type === "IMPORT_BACKUP") {
+    importBackup(message.payload)
+      .then(sendResponse)
+      .catch((error) => sendResponse({ ok: false, error: error.message }));
+    return true;
+  }
+  if (message.type === "WIPE_ALL") {
+    wipeAllItems()
       .then(sendResponse)
       .catch((error) => sendResponse({ ok: false, error: error.message }));
     return true;
@@ -1675,6 +1694,9 @@ async function askFolderThenSave({ tabs, source = "shortcut", activeTab = null, 
     shown = await showPickerOverlay(activeTab, pickerPayload);
   }
   if (!shown) {
+    // 浮层没打开，这批标签页就没有人能确认。留在 session 里只会占着槽位十分钟，
+    // 期间旧页面若还留着更早的浮层，甚至能拿它去确认这一次的批次。
+    try { await chrome.storage.session.remove(pendingKeyFor(batchWindowId)); } catch { /* 清理失败不影响报错 */ }
     const en = await usesEnglish();
     const message = isWebUrl(activeTab?.url)
       ? (en ? "Couldn’t open the project picker. Wait for the page to finish loading and try again." : "没能打开项目选择框，请等页面加载完成后再试")
@@ -1910,7 +1932,11 @@ const pickerRunByTab = new Map();
 
 async function showPickerOverlay(tab, payload) {
   if (!tab?.id || !isWebUrl(tab.url)) return false;
-  const runId = (pickerRunByTab.get(tab.id) || 0) + 1;
+  const previousRun = pickerRunByTab.get(tab.id) || 0;
+  // 用时间戳而不是「内存计数器 +1」：service worker 被回收后 Map 会清零，
+  // 页面侧残留的 __laterOnPickerRunId 却还在。若从 1 重新数，下一次浮层的
+  // payload 会被页面当成「旧 run」拒收，浮层就再也打不开。
+  const runId = Math.max(Date.now(), previousRun + 1);
   pickerRunByTab.set(tab.id, runId);
   try {
     const stored = await chrome.storage.local.get([PROJECTS_KEY, SETTINGS_KEY, COVERS_KEY]);
@@ -2028,15 +2054,62 @@ async function createProject(name) {
   const clean = String(name || "").replace(/\s+/g, " ").trim().slice(0, 28);
   if (!clean) return { ok: false, error: (await usesEnglish()) ? "Project name can’t be empty" : "项目名称不能为空" };
 
-  const stored = await chrome.storage.local.get(PROJECTS_KEY);
-  const projects = stored[PROJECTS_KEY] || [];
-  // 同名项目不重复创建，直接选用已有那个，避免列表里出现两个「工作」。
-  const existing = projects.find((project) => project.name === clean && !project.archived);
-  if (existing) return { ok: true, project: existing, existed: true };
+  // 浮层、收藏库、侧栏三处都会发 CREATE_PROJECT。两个不同名的项目同时新建时，
+  // 各自读到的都是旧数组，后写的那个会把前一个覆盖掉。排进和收藏共用的写队列。
+  return queueItemWrite(async () => {
+    const stored = await chrome.storage.local.get(PROJECTS_KEY);
+    const projects = stored[PROJECTS_KEY] || [];
+    // 同名项目不重复创建，直接选用已有那个，避免列表里出现两个「工作」。
+    const existing = projects.find((project) => project.name === clean && !project.archived);
+    if (existing) return { ok: true, project: existing, existed: true };
 
-  const project = { id: crypto.randomUUID(), name: clean, createdAt: Date.now() };
-  await chrome.storage.local.set({ [PROJECTS_KEY]: [...projects, project] });
-  return { ok: true, project, existed: false };
+    const project = { id: crypto.randomUUID(), name: clean, createdAt: Date.now() };
+    await chrome.storage.local.set({ [PROJECTS_KEY]: [...projects, project] });
+    return { ok: true, project, existed: false };
+  });
+}
+
+// 导入备份：整表读改写必须和收藏、同步排在同一条队列里。
+// 设置页直接写 storage 的话，会有一段「同步刚读完 → 导入写入 → 同步整表写回」的窗口，
+// 导入的内容会被同步前的旧快照盖掉。这里在 queueItemWrite 内一次写完。
+async function importBackup(parsed) {
+  if (!parsed || !Array.isArray(parsed.items)) return { ok: false, error: "importInvalidData" };
+  return queueItemWrite(async () => {
+    const stored = await chrome.storage.local.get([PROJECTS_KEY, COVERS_KEY, ORDER_KEY, "laterOnReadingPositions"]);
+    const { items: existingItems } = await ItemStore.load(chrome.storage.local);
+    const merged = LaterOnBackupImport.mergeBackup({
+      items: existingItems,
+      laterOnProjects: stored[PROJECTS_KEY],
+      laterOnCovers: stored[COVERS_KEY],
+      laterOnOrder: stored[ORDER_KEY],
+      laterOnReadingPositions: stored.laterOnReadingPositions
+    }, parsed, normalizeUrl);
+    await chrome.storage.local.set({
+      ...ItemStore.writePatch(merged.items, {}),
+      [PROJECTS_KEY]: merged.projects,
+      [COVERS_KEY]: merged.covers,
+      [ORDER_KEY]: merged.order,
+      laterOnReadingPositions: merged.readingPositions
+    });
+    return { ok: true, total: merged.items.length, skipped: merged.skipped };
+  });
+}
+
+// 清空所有收藏：同样排进写队列，并且一次 set 写完。
+// 旧实现先 remove 封面/顺序/阅读位置、再 set 空列表，中间那半空状态会被同步
+// 当成一次真实删除，多设备上看起来像「删了又删了一次」。
+async function wipeAllItems() {
+  return queueItemWrite(async () => {
+    await chrome.storage.local.set({
+      [ItemStore.INDEX_KEY]: [],
+      [ItemStore.DETAILS_KEY]: {},
+      [COVERS_KEY]: {},
+      [ORDER_KEY]: {},
+      laterOnReadingPositions: {}
+    });
+    await chrome.storage.local.remove(CURRENT_ITEM_KEY);
+    return { ok: true };
+  });
 }
 
 // 体积较大的网页执行代码已移到 content-folder-picker.js，仅在实际使用时注入目标网页。

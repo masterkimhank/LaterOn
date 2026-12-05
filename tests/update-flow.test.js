@@ -105,6 +105,8 @@ function boot({ store: seed = {}, responses = [], version = "1.75.0", settings =
       if (!responses.length) throw new Error("network down");
       const next = responses.shift();
       if (next === "throw") throw new Error("network down");
+      // delay 用来制造「检查还在等网络」的窗口，验证这期间用户的操作不会被覆盖。
+      if (next.delay) await new Promise((resolve) => setTimeout(resolve, next.delay));
       return {
         ok: next.ok !== false,
         text: async () => next.text,
@@ -217,6 +219,29 @@ const jsonOk = (version) => ({
     await app.sandbox.checkForUpdate({ force: true });
     await tick(20);
     check("手动检查仍然可用", app.fetchCalls.length === 1, String(app.fetchCalls.length));
+  }
+
+  console.log("\n── 检查更新等网络时点「忽略」：忽略标记不能被覆盖 ──");
+  {
+    const app = boot({
+      settings: { autoCheckUpdate: false },
+      responses: [{ ...apiOk("v1.76.0-my.1"), delay: 150 }]
+    });
+    await tick(40);
+    // 检查还在等网络，用户先点了「忽略这个版本」。
+    const checking = app.sandbox.checkForUpdate({ force: true });
+    await tick(20);
+    await app.send({ type: "IGNORE_UPDATE", version: "1.76.0" });
+    await tick(20);
+    check("（准备）忽略标记已经写入", app.store.laterOnUpdateState?.ignored?.includes("1.76.0"),
+      JSON.stringify(app.store.laterOnUpdateState?.ignored));
+    await checking;
+    await tick(20);
+    check("检查完成后忽略标记仍在（没有被旧 state 覆盖）",
+      app.store.laterOnUpdateState?.ignored?.includes("1.76.0"),
+      JSON.stringify(app.store.laterOnUpdateState?.ignored));
+    check("检查结果本身也正常落盘", app.store.laterOnUpdateState?.latest?.version === "1.76.0",
+      JSON.stringify(app.store.laterOnUpdateState?.latest));
   }
 
   console.log("\n── 点「忽略」之后角标要清掉 ──");

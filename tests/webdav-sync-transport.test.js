@@ -37,6 +37,7 @@ function makeServer() {
   let seq = 0;
   const newEtag = () => `"v${++seq}"`;
   let interfere = null;    // 每次 PUT 之前插进来的「另一台设备」（由用例决定是否持续）
+  let denyDelete = false;  // 模拟「允许 PUT/GET、但拒绝 DELETE」的 WebDAV 服务
 
   const write = (name, body) => {
     const record = { body, etag: newEtag() };
@@ -86,6 +87,7 @@ ${names.map((name) => `  <d:response><d:href>/dav/LaterOn/${name}</d:href><d:pro
       return respond(200, file.body, file.etag);
     }
     if (method === "DELETE") {
+      if (denyDelete) { record.status = 403; return respond(403); }
       const existed = files.delete(name);
       record.status = existed ? 204 : 404;
       return respond(record.status);
@@ -98,6 +100,8 @@ ${names.map((name) => `  <d:response><d:href>/dav/LaterOn/${name}</d:href><d:pro
     fetch, files, requests, write,
     get interfere() { return interfere; },
     set interfere(hook) { interfere = hook; },
+    get denyDelete() { return denyDelete; },
+    set denyDelete(value) { denyDelete = value; },
     backup() {
       const name = [...files.keys()].find((file) => /^lateron-backup-/.test(file));
       return name ? JSON.parse(files.get(name).body) : null;
@@ -259,6 +263,24 @@ const item = (id, patch = {}) => ({
   check("已指向 LaterOn/ 的老配置不重复嵌套",
     sync.directoryUrl(sync.configValue({ url: "https://dav.example.com/dav/LaterOn/" })) === "https://dav.example.com/dav/LaterOn/");
 
+
+  console.log("\n── 第 6 步：服务端拒绝 DELETE，连接测试仍应算成功 ──");
+  {
+    // 不少 WebDAV 服务允许 PUT/GET，却禁止 DELETE。旧实现在 finally 里清理失败会抛错，
+    // 把「连接明明是通的」盖成「测试失败」，配置根本存不下去。
+    server.denyDelete = true;
+    let tested = null;
+    try {
+      tested = await sync.testConnection({ enabled: true, url: "https://dav.example.com/dav/", username: "u", password: "p" });
+    } catch (error) {
+      tested = { thrown: error.message };
+    }
+    server.denyDelete = false;
+    check("PUT/GET 通、DELETE 403 时仍返回成功", tested?.ok === true && !tested?.thrown, JSON.stringify(tested));
+    check("清理失败的临时文件留在服务端（不影响使用）",
+      [...server.files.keys()].some((name) => name.startsWith(".lateron-check-")),
+      [...server.files.keys()].join(","));
+  }
 
   console.log(`\n${failures === 0 ? "全部通过" : "存在失败"}：${failures === 0 ? "没有失败项" : failures + " 项失败"}`);
   process.exit(failures === 0 ? 0 : 1);

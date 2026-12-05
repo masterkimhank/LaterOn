@@ -32,8 +32,11 @@ const backgroundBytes = Buffer.byteLength(background.replace(/\r\n/g, "\n"));
 // 顺手给后续改动留出空间。
 // 预算 126000 → 129000：回收站（软删除 / 恢复 / 彻底删除三分支 + 各处 deletedAt 过滤、
 // 重新收藏时把条目从回收站捞回来）加了约 1.4KB。留 2.4KB 余量。
+// 预算 129000 → 133000：导入备份 / 清空所有收藏从设置页搬进后台写队列
+// （importBackup / wipeAllItems 两个整表操作，约 2.2KB）。这是修复「页面直接 set
+// 绕过 queueItemWrite、和同步互相覆盖」必须付的冷启动成本，不是把网页函数搬回来。
 // 仍然守住的底线是：网页内执行的大函数一律不许搬回来（下面三条断言）。
-assert.ok(backgroundBytes < 129000, `background.js 重新膨胀到 ${backgroundBytes} bytes`);
+assert.ok(backgroundBytes < 133000, `background.js 重新膨胀到 ${backgroundBytes} bytes`);
 
 assert.ok(metadata.includes("function extractPageMetadataForShortcut"));
 assert.ok(translation.includes("function togglePageTranslation"));

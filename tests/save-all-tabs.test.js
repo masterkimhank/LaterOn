@@ -66,6 +66,8 @@ const windowsCreated = [];
 const windowsRemoved = [];
 const overlays = [];      // 注入到网页里的「选择项目」浮层
 let pendingOverlayPayload = null;
+let pendingOverlayRunId = null;
+const overlayRunIds = [];  // 每次注入浮层时后台给的 runId（页面用它拒收过期 payload）
 const bus = {};           // 页面 → 后台的消息通道（模拟 chrome.runtime.onMessage）
 let pickerOpen = false;
 const extractionLog = [];
@@ -127,13 +129,15 @@ const chrome = {
       // 注入「选择项目」浮层：记下这次注入的内容（相当于用户在网页里看到了浮层）。
       if (typeof options.func === "function" && String(options.func).includes("lateron-picker-payload-data")) {
         pendingOverlayPayload = options.args?.[0];
+        pendingOverlayRunId = options.args?.[1];
+        overlayRunIds.push(pendingOverlayRunId);
         return Promise.resolve([{ result: undefined }]);
       }
       if (typeof options.func === "function" && String(options.func).includes("lateron-folder-picker")) {
         return Promise.resolve([{ result: true }]);
       }
       if (options.files?.includes("content-folder-picker.js")) {
-        overlays.push({ tabId, payload: pendingOverlayPayload, at: Date.now() - start });
+        overlays.push({ tabId, payload: pendingOverlayPayload, runId: pendingOverlayRunId, at: Date.now() - start });
         pendingOverlayPayload = null;
         return Promise.resolve([{ result: undefined }]);
       }
@@ -301,6 +305,12 @@ const check = (label, ok, extra = "") => {
   await sandbox.saveAllTabsInWindow("menu");
   const before = store.laterOnItems.length;
   check("重复触发会再弹一次浮层（覆盖旧的）", overlays.length === 2, `注入 ${overlays.length} 次`);
+  // service worker 被回收后，内存里的计数器会清零；页面侧残留的 runId 却还在。
+  // 时间戳量级保证新的 runId 一定比页面记得的旧值大，不会被当成过期 payload 丢掉。
+  check("runId 是时间戳量级（跨 SW 重启仍然单调）",
+    overlayRunIds.length >= 2 && overlayRunIds.every((id) => Number.isFinite(id) && id > 1e12),
+    overlayRunIds.join(","));
+  check("后一次浮层的 runId 更大", overlayRunIds.at(-1) > overlayRunIds.at(-2), overlayRunIds.join(","));
   const cancelled = await sendFromPage({ type: "CANCEL_BATCH_SAVE" });
   check("取消后清掉了待处理批次", cancelled?.cancelled === true && session[PENDING_KEY] === undefined, JSON.stringify(cancelled));
   check("取消不会收藏任何东西", store.laterOnItems.length === before, `${store.laterOnItems.length} 条`);
@@ -314,6 +324,17 @@ const check = (label, ok, extra = "") => {
   check("同名项目不重复创建、直接选用已有那个", sameName?.project?.id === created.project.id && (store.laterOnProjects || []).filter((p) => p.name === "临时收藏").length === 1, `同名 ${(store.laterOnProjects || []).filter((p) => p.name === "临时收藏").length} 个`);
   const emptyName = await sendFromPage({ type: "CREATE_PROJECT", name: "   " });
   check("空名称会被拒绝", emptyName?.ok === false, JSON.stringify(emptyName));
+  // 两个页面同时点「新建」不同名的项目：读-改-写必须串行，否则后写的会把前一个覆盖掉。
+  const [parallelA, parallelB] = await Promise.all([
+    sendFromPage({ type: "CREATE_PROJECT", name: "并发甲" }),
+    sendFromPage({ type: "CREATE_PROJECT", name: "并发乙" })
+  ]);
+  check("并发新建的两个项目都成功", parallelA?.ok === true && parallelB?.ok === true,
+    JSON.stringify([parallelA?.ok, parallelB?.ok]));
+  check("两个不同名项目都没有被覆盖",
+    (store.laterOnProjects || []).some((project) => project.name === "并发甲")
+    && (store.laterOnProjects || []).some((project) => project.name === "并发乙"),
+    (store.laterOnProjects || []).map((project) => project.name).join(" / "));
 
   // ── 第 4 步：停在 Chrome 内部页时不创建独立 / 全屏选择窗口 ──
   console.log("\n── 第 4 步：内部页不创建其它形态的选择窗口 ──");
@@ -324,7 +345,12 @@ const check = (label, ok, extra = "") => {
   const unsupported = await sandbox.saveAllTabsInWindow("shortcut");
   check("内部页无法承载网页浮层时返回明确失败", unsupported?.ok === false && unsupported?.pending === false && /普通网页/.test(unsupported?.error || ""), JSON.stringify(unsupported));
   check("没有注入浮层，也没有创建独立窗口", overlays.length === overlayCount && windowsCreated.length === windowCount, `浮层 +${overlays.length - overlayCount} / 窗口 +${windowsCreated.length - windowCount}`);
-  check("暂存的标签页数不受影响（内部页不计入）", session[PENDING_KEY]?.tabs?.length === 12, `${session[PENDING_KEY]?.tabs?.length} 个`);
+  check("浮层没打开时不留下待确认批次（不占槽位、也不会被旧浮层误确认）",
+    Object.keys(session).every((key) => !key.startsWith("laterOnPendingBatch")),
+    JSON.stringify(Object.keys(session)));
+  check("失败的这一次不再暂存标签页（没有待确认的东西）",
+    Object.keys(session).every((key) => !key.startsWith("laterOnPendingBatch")),
+    JSON.stringify(Object.keys(session)));
   await sendFromPage({ type: "CANCEL_BATCH_SAVE" });
 
   // 再按一次也必须保持一致，不能偶发地创建另一套窗口。
