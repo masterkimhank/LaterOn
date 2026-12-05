@@ -20,6 +20,9 @@ RUNTIME_FILES = (
     "manifest.json",
     "article-cover-placeholder.png",
     "background.js",
+    # 导入备份的合并逻辑：background 用 importScripts 起它。不在 manifest 里，
+    # 打包脚本的引用校验看不见 —— 漏了就是「点导入没反应 / 后台启动失败」。
+    "backup-import.js",
     "boot.js",
     "content-folder-picker.js",
     "content-metadata.js",

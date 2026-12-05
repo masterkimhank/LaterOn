@@ -1,6 +1,6 @@
 // 回收站上线后，一批「列条目 / 数条目 / 认条目」的旧代码需要把 deletedAt 算进去。
 // 这个文件把能独立跑的几处集中钉住：
-//  1) settings.js isImportableItem —— 和同步内核同一条校验，坏值不许进门
+//  1) backup-import.js isImportableItem —— 和同步内核同一条校验，坏值不许进门
 //  2) library.js projectPickerFolders —— 项目/等待整理的计数不含已删条目
 //  3) library.js projectCoverFor / 编辑项目封面候选 —— 已删条目不当项目门面
 //  4) library.js / sidepanel.js projectScopeItems —— 关标签页的范围不含已删条目
@@ -37,15 +37,11 @@ function sliceFunction(src, name) {
 }
 
 // ── 1) 导入校验 ─────────────────────────────────────────────
+// 校验已从设置页搬到共享模块 backup-import.js（导入整表写也改由后台执行）。
 {
-  const src = read("settings.js");
-  const start = src.indexOf("function isImportableItem");
-  const rest = src.slice(start + "function isImportableItem".length);
-  // 这个函数后面紧跟的是 init() 调用，不是另一个函数声明。
-  const end = rest.indexOf("\ninit();");
   const ctx = vm.createContext({ URL, Number });
-  vm.runInContext("function isImportableItem" + rest.slice(0, end), ctx);
-  const valid = ctx.isImportableItem;
+  vm.runInContext(read("backup-import.js"), ctx);
+  const valid = ctx.LaterOnBackupImport.isImportableItem;
   check("合法条目可导入", valid(item("a")) === true);
   check("deletedAt 缺省可导入", valid(item("a", { deletedAt: null })) === true);
   check("deletedAt 是时间戳可导入", valid(item("a", { deletedAt: 1700000000000 })) === true);

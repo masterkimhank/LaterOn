@@ -168,6 +168,8 @@ async function init() {
   });
 
   // 导入收藏（按网址去重合并）
+  // 整表读改写交给后台：设置页直接 set 会绕过 queueItemWrite，和正在进行的
+  // WebDAV 提交撞上时，刚导入的内容可能被同步写回的旧快照覆盖。
   const fileInput = document.querySelector("#importFile");
   document.querySelector("#importBtn").addEventListener("click", () => fileInput.click());
   fileInput.addEventListener("change", async () => {
@@ -176,33 +178,15 @@ async function init() {
     try {
       const parsed = JSON.parse(await file.text());
       if (!parsed || !Array.isArray(parsed.items)) throw new Error(t("importBadFile"));
-      const existing = await chrome.storage.local.get(["laterOnProjects", "laterOnCovers", "laterOnOrder", "laterOnReadingPositions"]);
-      const { items: existingItems } = await LaterOnItemStore.load(chrome.storage.local);
-      const byUrl = new Map(existingItems.map((it) => [normalizeUrl(it.url), it]));
-      let skipped = 0;
-      for (const it of parsed.items) {
-        // 备份文件可以被手工修改，不能把任意协议塞进收藏链接。
-        if (!isImportableItem(it)) { skipped += 1; continue; }
-        const key = normalizeUrl(it.url);
-        if (!byUrl.has(key)) byUrl.set(key, it);
-      }
-      const mergedItems = [...byUrl.values()];
-      const projById = new Map((existing.laterOnProjects || []).map((p) => [p.id, p]));
-      (parsed.projects || []).forEach((p) => { if (!projById.has(p.id)) projById.set(p.id, p); });
-      // 写回时再拆开：索引 + 详情表（这次导入后的全部条目都在 mergedItems 里，
-      // 所以详情表直接用它们重建）。
-      await chrome.storage.local.set({
-        ...LaterOnItemStore.writePatch(mergedItems, {}),
-        laterOnProjects: [...projById.values()],
-        laterOnCovers: { ...(existing.laterOnCovers || {}), ...(parsed.covers || {}) },
-        laterOnOrder: { ...(existing.laterOnOrder || {}), ...(parsed.order || {}) },
-        // 阅读位置：本机已有的优先（已经在读的那一篇不该被旧备份带回开头）
-        laterOnReadingPositions: { ...(parsed.readingPositions || {}), ...(existing.laterOnReadingPositions || {}) }
-      });
+      const result = await chrome.runtime.sendMessage({ type: "IMPORT_BACKUP", payload: parsed });
+      if (!result?.ok) throw new Error(t("importBadFile"));
       await LaterOnDialog.alert({
         tone: "success",
         title: t("importDoneTitle"),
-        message: t("importDoneMsg", { n: mergedItems.length, skipped: skipped ? t("skippedCount", { n: skipped }) : "" })
+        message: t("importDoneMsg", {
+          n: result.total,
+          skipped: result.skipped ? t("skippedCount", { n: result.skipped }) : ""
+        })
       });
     } catch (error) {
       await LaterOnDialog.alert({
@@ -224,11 +208,19 @@ async function init() {
       confirmText: t("wipeConfirmBtn")
     });
     if (!confirmed) return;
-    // 摘要与封面在另一张表里，一并清掉。
-    await chrome.storage.local.remove([
-      "laterOnCovers", "laterOnOrder", "laterOnCurrentItem", "laterOnReadingPositions", LaterOnItemStore.DETAILS_KEY
-    ]);
-    await chrome.storage.local.set({ laterOnItems: [] });
+    try {
+      // 同样交给后台：一次写完索引、详情、封面、顺序与阅读位置，
+      // 不再留下「已 remove、还没 set」的半空状态让同步误判成删除。
+      const result = await chrome.runtime.sendMessage({ type: "WIPE_ALL" });
+      if (!result?.ok) throw new Error(String(result?.error || ""));
+    } catch (error) {
+      await LaterOnDialog.alert({
+        tone: "danger",
+        title: t("wipeFailTitle"),
+        message: String(error?.message || error)
+      });
+      return;
+    }
     try { localStorage.removeItem("laterOnPanelCache"); } catch { /* 清缓存失败不影响清空收藏 */ }
     await LaterOnDialog.alert({
       tone: "success",
@@ -453,35 +445,6 @@ async function renderDiag() {
       coverEl.textContent = [relativeTime(diag.lastCoverAt), t("coverLine", { title: titleLabel, cover: coverLabel }) + extra].join(" · ");
     }
   }
-}
-
-function normalizeUrl(url) {
-  try {
-    const u = new URL(url);
-    u.hash = "";
-    for (const param of ["utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content"]) {
-      u.searchParams.delete(param);
-    }
-    u.host = u.host.replace(/^www\./, "");
-    return u.toString().replace(/\/$/, "");
-  } catch {
-    return url;
-  }
-}
-
-function isImportableItem(item) {
-  if (!item || typeof item !== "object" || typeof item.id !== "string" || !item.id) return false;
-  try {
-    const url = new URL(item.url);
-    if (url.protocol !== "http:" && url.protocol !== "https:") return false;
-  } catch {
-    return false;
-  }
-  // 和同步内核 webdav-sync-core.js 的 validValue 同一条规矩。缺了它，一个写坏的
-  // deletedAt（比如 "oops"）能导进来，之后同步时整份数据被判脏、所有设备都不同步；
-  // 界面上它还会因为真值判断被当成「已删」，活跃列表和回收站里都找不到。
-  if (item.deletedAt != null && !(Number.isSafeInteger(item.deletedAt) && item.deletedAt >= 0)) return false;
-  return true;
 }
 
 init();
