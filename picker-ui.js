@@ -13,6 +13,10 @@
 (function () {
   "use strict";
 
+  // 当前还开着的那个浮层实例的 close()。重复打开时只把旧 DOM remove 掉是不够的：
+  // 旧实例的 keydown / scroll 监听仍挂在 window 上，按一次回车会让两个浮层各提交一次。
+  let activeClose = null;
+
   // 新建项目：默认走后台的 CREATE_PROJECT（content script 和扩展页都通用）；
   // 调用方也可以自己传 onCreateProject 覆盖（比如扩展页想顺带刷新本地列表）。
   async function defaultCreateProject(name) {
@@ -54,6 +58,12 @@
     };
 
     const HOST_ID = "lateron-folder-picker";
+    // 先让旧实例走完整的 close()：解绑 window 监听、标记 closed、再移除宿主。
+    if (activeClose) {
+      const previous = activeClose;
+      activeClose = null;
+      try { previous(); } catch { /* 旧实例清理失败不该拦住新浮层 */ }
+    }
     const stale = document.getElementById(HOST_ID);
     if (stale) stale.remove();
 
@@ -299,6 +309,7 @@
     const close = () => {
       if (closed) return;
       closed = true;
+      if (activeClose === close) activeClose = null;
       window.removeEventListener("keydown", onKeydown, true);
       window.removeEventListener("keyup", onKeyup, true);
       window.removeEventListener("keydown", onPopoverKeydown, true);
@@ -438,6 +449,8 @@
 
     renderFolders();
     if (isPopover) positionPanel();
+    // 注册完监听后才登记：close() 解绑的就是这一批。
+    activeClose = close;
     panel.focus({ preventScroll: true });
     // 入场动画：下一帧再加类，保证 transition 生效。
     window.requestAnimationFrame(() => root.classList.add("is-in"));
