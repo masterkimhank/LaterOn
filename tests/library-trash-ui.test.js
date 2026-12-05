@@ -212,6 +212,25 @@ const visible = (el) => !!el && !el.hidden && !el.closest("[hidden]");
   check("「等待整理」里是「从没删过的」加「刚恢复回来的」", cardIds().join(",") === "gone1,keep2", cardIds().join(","));
   check("它身上没有 deletedAt", !!store.laterOnItems.find((entryItem) => entryItem.id === "keep2" && !("deletedAt" in entryItem)));
 
+  console.log("\n── ⑧ 批量「彻底删除」只在回收站生效 ──");
+  // hidden 属性挡不住点击：样式一旦被覆盖（.bulk-actions button 写了 display:inline-flex，
+  // 浏览器默认的 [hidden]{display:none} 压不过它），两组按钮会同时露出来。
+  // 所以这里既查 CSS 兜底，也直接点那颗「隐藏的」按钮，确认函数层还有第二道保护。
+  const cssText = fs.readFileSync(`${ROOT}/library.css`, "utf8");
+  check("library.css 给批量按钮补了 [hidden] 兜底",
+    /\.bulk-actions button\[hidden\]\s*\{\s*display:\s*none/.test(cssText));
+  click(document.querySelector("#selectMode"));
+  await tick(20);
+  click(cardOf("keep2"));
+  await tick(20);
+  check("（准备）普通视图里选中了 1 篇", selectedCount() === 1, String(selectedCount()));
+  const confirmsBefore = confirmCalls;
+  click(document.querySelector("#bulkPurge"));
+  await tick(120);
+  check("普通视图点「彻底删除」不会抹掉数据", !!store.laterOnItems.find((entryItem) => entryItem.id === "keep2"));
+  check("也没有被误标成已删", !("deletedAt" in store.laterOnItems.find((entryItem) => entryItem.id === "keep2")));
+  check("连确认框都不该弹（说明入口就挡住了）", confirmCalls === confirmsBefore, `${confirmsBefore} → ${confirmCalls}`);
+
   console.log("\n── 页面错误 ──");
   check("整个过程没有未捕获的错误", errors.length === 0, errors.join(" | "));
 

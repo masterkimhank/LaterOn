@@ -502,6 +502,16 @@ chrome.storage.onChanged.addListener((changes, area) => {
     if (typeof s.closeTabsOnDelete === "boolean") closeTabsOnDelete = s.closeTabsOnDelete;
     const nextSort = s.defaultSort || "newest";
     if (nextSort !== sortMode) { sortMode = nextSort; render(); }
+    // 设置页切语言后只 reload 自己；侧栏要重新取词条并重绘，
+    // 否则它会一直停在旧语言（静态文案和动态提示都是）。
+    const previousLanguage = changes[SETTINGS_KEY].oldValue?.language;
+    if (s.language && s.language !== previousLanguage) {
+      Promise.resolve(window.LaterOnI18n?.getLanguage?.()).then(() => {
+        window.LaterOnI18n?.applyStatic?.();
+        renderProjectFilters();
+        render();
+      });
+    }
   }
   if (area === "local" && changes[ORDER_KEY]) {
     orders = changes[ORDER_KEY].newValue || {};
@@ -1312,7 +1322,9 @@ function render() {
     // 「未读」= 还没读完（未读 + 在读）；「已读」= 手动标完成的那批。
     const matchesFilter = filter === "all" || (filter === "done" ? item.status === "done" : item.status !== "done");
     // 「收藏时的原标题」也参与搜索：标题被网站改掉后，用户记住的往往还是当初那一条。
-    const text = `${item.title} ${item.titleAtSave || ""} ${item.description} ${item.source}`.toLowerCase();
+    // 搜索也要能命中网址：用户往往记得域名（github.com/xxx），未必记得标题。
+    // 收藏库早就这么搜了，侧栏漏了 url，同一个关键词两边结果数会不一样。
+    const text = `${item.title} ${item.titleAtSave || ""} ${item.description} ${item.source} ${item.url || ""}`.toLowerCase();
     return matchesProject && matchesFilter && (!query || text.includes(query));
   });
   // 全屏那边选了「自定义顺序」并拖过卡片 —— 侧栏用同一份顺序，两边看到的先后一致。

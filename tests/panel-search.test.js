@@ -40,7 +40,9 @@ const store = {
     item("a2", { title: "Beta 不相干", projectId: "work", savedAt: now - 1000 }),
     item("b1", { title: "Gamma 深度工作笔记", projectId: "read", savedAt: now - 2000 }),
     item("u1", { title: "Delta 有深度的思考", projectId: null, savedAt: now - 3000 }),
-    item("d1", { title: "Epsilon 深度已完成", projectId: "read", savedAt: now - 4000, status: "done", read: true })
+    item("d1", { title: "Epsilon 深度已完成", projectId: "read", savedAt: now - 4000, status: "done", read: true }),
+    // 标题里完全没有线索，只有网址能认出来：验证侧栏也会搜 url（收藏库早就搜了）。
+    item("z1", { title: "没有任何关键词的标题", projectId: null, savedAt: now - 5000, url: "https://rare-domain.test/page" })
   ],
   laterOnProjects: [
     { id: "work", name: "工作", createdAt: 1 },
@@ -140,6 +142,13 @@ window.eval(sidepanelSource);
   await search("");
   check("回到这个项目的 2 篇", ids().join(",") === "a1,a2", ids().join(","));
   check("篇数回到 2 篇", countText() === "2 篇", countText());
+
+  console.log("\n── 搜索也能命中网址 / 域名 ──");
+  await search("rare-domain.test");
+  check("标题里没有域名，但按网址命中", ids().join(",") === "z1", ids().join(","));
+  check("篇数如实报 1 篇", countText() === "1 篇", countText());
+  await search("");
+  check("清空后回到「工作」项目", ids().join(",") === "a1,a2", ids().join(","));
 
   console.log("\n── 搜不到东西时 ──");
   await search("这个词肯定没有");

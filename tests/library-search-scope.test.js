@@ -185,6 +185,19 @@ async function scopeTo(scope) {
   check("清空关键词后回到「工作」项目的卡片列表", cardIds().join(",") === "a1,a2", cardIds().join(","));
   check("清空后计数回到项目的说法", /2 篇网页 · 2 篇没看完/.test(countText()), countText());
 
+  console.log("\n── 另一个视图切项目：库页的搜索词和范围也要一起收回 ──");
+  // 侧栏点了另一个项目时，收藏库收到的是 storage 回声。本地点击会清搜索，
+  // 回声也必须清——否则库页会停在「只搜等待整理 + 旧关键词」，结果和新项目无关。
+  await search("深度");
+  await scopeTo("unfiled");
+  check("（准备）人在「工作」项目，范围收窄到等待整理", cardIds().join(",") === "u1,u2", cardIds().join(","));
+  await window.chrome.storage.local.set({ laterOnActiveProject: "read" });
+  await tick(80);
+  check("库页跟着切到「阅读」项目", cardIds().join(",") === "b1,d1", cardIds().join(","));
+  check("搜索词被清空", searchBox().value === "", searchBox().value);
+  check("范围回到「全部」", activeScope() === "all" && scopedFrame() === false, String(activeScope()));
+  check("占位文字回到「搜索网页」", searchBox().placeholder === "搜索网页", searchBox().placeholder);
+
   console.log("\n── 页面错误 ──");
   check("整个过程没有出现未捕获的错误", errors.length === 0, errors.join(" | "));
 

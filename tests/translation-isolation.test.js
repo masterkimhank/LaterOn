@@ -25,7 +25,7 @@ async function waitUntil(fn, timeout = 3000) {
   return false;
 }
 
-function boot() {
+function boot({ run = true } = {}) {
   const dom = new JSDOM(`<html lang="en"><body>
     <article><p>This is a fairly long English paragraph that should be translated into Chinese by the test double.</p>
     <p>Another sufficiently long paragraph for the translation worker to pick up during this test run.</p>
@@ -53,8 +53,8 @@ function boot() {
   window.getComputedStyle = () => ({ getPropertyValue: () => "", display: "block", visibility: "visible" });
   window.Element.prototype.getBoundingClientRect = () => ({ width: 500, height: 20, top: 0, left: 0, right: 500, bottom: 20 });
   const ctx = vm.createContext(window);
-  vm.runInContext(source, ctx, { filename: "content-translation.js" });
-  return { window, calls, setCancel: (v) => { cancelRequested = v; } };
+  if (run) vm.runInContext(source, ctx, { filename: "content-translation.js" });
+  return { window, calls, ctx, setCancel: (v) => { cancelRequested = v; } };
 }
 
 (async () => {
@@ -95,6 +95,38 @@ function boot() {
   const inserted = d.window.document.querySelectorAll(".lateron-inline-translation").length;
   check("状态条被摘掉后不再继续插入译文", inserted === 0, `${inserted} 段`);
   check("也不会残留 running 标记", !d.window.document.querySelector('#lateron-translation-status[data-lateron-running="1"]'));
+
+  console.log("\n── ⑤ 失败提示的自动隐藏定时器不能误删下一次的状态条 ──");
+  {
+    const f = boot({ run: false });
+    // 第一次：每段都翻不出来，整次以「没有生成可显示的译文」结束，状态条进入自动隐藏倒计时。
+    f.window.Translator.create = async () => ({ translate: async () => { throw new Error("boom"); }, destroy() {} });
+    vm.runInContext(source, f.ctx, { filename: "content-translation.js (失败那次)" });
+    await waitUntil(() => {
+      const el = f.window.document.querySelector("#lateron-translation-status");
+      return !!el && !el.dataset.lateronRunning;
+    });
+    const failedEl = f.window.document.querySelector("#lateron-translation-status");
+    check("首次失败留下了错误提示", /没有生成可显示的译文|失败/.test(failedEl?.textContent || ""), failedEl?.textContent);
+
+    // 2.2 秒内再按一次 Alt+2：状态条会被复用，翻译很慢，仍在进行。
+    f.window.Translator.create = async () => ({
+      translate: async (text) => { await new Promise((resolve) => setTimeout(resolve, 3000)); return `译文：${text.slice(0, 10)}`; },
+      destroy() {}
+    });
+    vm.runInContext(source, f.ctx, { filename: "content-translation.js (紧接着重试)" });
+    await tick(120);
+    const runningEl = f.window.document.querySelector("#lateron-translation-status");
+    check("第二次翻译复用同一张状态条并重新开始", runningEl?.dataset.lateronRunning === "1", runningEl?.dataset.lateronRunning);
+    // 跨过第一次的 2.2 秒倒计时：修复前旧定时器会把这张正在用的状态条删掉，
+    // worker 看到 isConnected=false 就当成被取消，译文只翻几段就停。
+    await tick(2300);
+    check("上一次的自动隐藏定时器没有删掉正在用的状态条",
+      runningEl?.isConnected === true, `connected=${runningEl?.isConnected}`);
+    check("运行标记也还在（worker 不会提前收工）",
+      runningEl?.dataset.lateronRunning === "1", runningEl?.dataset.lateronRunning);
+    f.window.close();
+  }
 
   console.log(failures ? `\n❌ 有 ${failures} 项失败` : "\n🎉 全部通过");
   if (failures) process.exitCode = 1;

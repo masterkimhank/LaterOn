@@ -13,17 +13,29 @@
   const runningFlag = "lateronRunning";
 
   let statusElement = document.getElementById(statusId);
+  // 状态条的自动隐藏只能有一个定时器：下一次翻译会复用同一个节点，
+  // 上一次留下的定时器到点会把它删掉，worker 看到 isConnected=false 就当成「被取消」，
+  // 翻译只翻了几段就静默停住。
+  let hideTimer = 0;
   const status = (text, autoHide = false) => {
     if (!statusElement || !statusElement.isConnected) {
       statusElement = document.createElement("div");
       statusElement.id = statusId;
       document.documentElement.appendChild(statusElement);
     }
+    if (hideTimer) { window.clearTimeout(hideTimer); hideTimer = 0; }
     statusElement.classList.remove("lateron-status-leaving");
     statusElement.textContent = text;
+    // 每次注入都是一个新的闭包，clearTimeout 清不掉「上一次 Alt+2」留下的定时器。
+    // 所以在节点上记一个序号：不管这次要不要自动隐藏，都要把序号推进一格，
+    // 旧定时器到点发现序号变了，就知道这张状态条已被下一次翻译接手，不能再删。
+    const seq = String((Number(statusElement.dataset.statusSeq) || 0) + 1);
+    statusElement.dataset.statusSeq = seq;
     if (autoHide) {
       const element = statusElement;
-      window.setTimeout(() => {
+      hideTimer = window.setTimeout(() => {
+        hideTimer = 0;
+        if (element.dataset.statusSeq !== seq) return;
         element.classList.add("lateron-status-leaving");
         window.setTimeout(() => element.remove(), 220);
       }, 2200);
@@ -153,12 +165,14 @@
     await Promise.all(Array.from({ length: Math.min(CONCURRENCY, blocks.length) }, worker));
 
     translator.destroy?.();
-    delete banner.dataset[runningFlag];
-
+    // 先判断状态条还在不在：页面把它摘掉 = 用户取消。
+    // 不能先删自己的 running 标记再判断——那样 stillRunning() 永远为 false，
+    // 成功文案和「一段都没翻出来」的错误都走不到，界面会停在「正在翻译 3/3」。
     if (!stillRunning()) {
       run.cancelled = true;
       return { ok: true, removed: true };
     }
+    delete banner.dataset[runningFlag];
     if (!translatedCount) throw new Error("没有生成可显示的译文");
     status(`已翻译 ${translatedCount} 段 · 再按 Alt+2 恢复原文`, true);
     return { ok: true, translatedCount, sourceLanguage };

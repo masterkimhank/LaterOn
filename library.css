@@ -732,6 +732,10 @@ footer { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-it
   display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
   transition: background .15s, transform .12s, filter .15s;
 }
+/* 批量条里的按钮写了 display:inline-flex，浏览器给 [hidden] 的默认 display:none
+   就压不过它了：回收站的「恢复 / 彻底删除」和常规的「标完成 / 删除」会两组同时可见。
+   必须自己补一条，否则「彻底删除」在普通视图里也能点。 */
+.bulk-actions button[hidden] { display: none; }
 .bulk-actions button:hover { background: rgba(255,255,255,.24); }
 .bulk-actions button:active { transform: scale(.96); }
 .bulk-actions button.primary { background: var(--accent); color: #fff; box-shadow: 0 6px 16px -6px rgba(255,80,50,.7); }

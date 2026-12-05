@@ -59,6 +59,9 @@ body {
 }
 .settings-group h2 { margin: 0 0 6px; font-size: 12px; font-weight: 750; letter-spacing: 1px; text-transform: uppercase; color: var(--subtle); }
 .setting-row { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 14px 0; }
+/* display:flex 会压过浏览器给 [hidden] 的默认 display:none：诊断区的「最近一次错误」
+   没有错误时也会常驻一行空白，必须自己补一条。 */
+.setting-row[hidden] { display: none; }
 .setting-row + .setting-row { border-top: 1px solid var(--hairline); }
 .setting-label { min-width: 0; }
 .setting-label strong { display: block; font-size: 14px; font-weight: 650; }

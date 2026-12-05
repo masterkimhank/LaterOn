@@ -557,6 +557,9 @@ async function init() {
   pageTitleMode = launchedFromSidepanel ? "section" : "home";
   currentItemId = result[CURRENT_ITEM_KEY] || null;
   const userSettings = result[SETTINGS_KEY] || {};
+  // 卡片上的「选项目」浮层要跟这里的主题走；只把 defaultSort 等取出来、不保存整份
+  // settings，浮层就会永远收到 "system"，忽略用户显式选的浅色 / 深色。
+  settings = userSettings;
   sort = userSettings.defaultSort || "newest";
   sortSelect.value = sort;
   autoMarkRead = userSettings.autoMarkRead !== false;
@@ -672,16 +675,31 @@ chrome.storage.onChanged.addListener((changes, area) => {
     if (nextProject !== activeProject) {
       activeProject = nextProject;
       pageTitleMode = "section";
+      // 换项目要收回搜索词和「只搜待整理」的范围：带着旧关键词进新项目，
+      // 结果多半是空的，屏幕上却没有任何东西解释为什么。侧栏一直这么做，这里对齐。
+      clearSearch();
+      resetSearchScope();
       renderProjects();
       render();
     }
   }
   if (area === "local" && changes[SETTINGS_KEY]) {
     const s = changes[SETTINGS_KEY].newValue || {};
+    settings = s;
     if (s.defaultSort && s.defaultSort !== sort) { sort = s.defaultSort; sortSelect.value = sort; render(); }
     if (typeof s.autoMarkRead === "boolean") autoMarkRead = s.autoMarkRead;
     // 设置页可能就在另一个标签页里开着，开关一拨这边立刻跟上，不用刷新。
     if (typeof s.closeTabsOnDelete === "boolean") closeTabsOnDelete = s.closeTabsOnDelete;
+    // 切语言时设置页只 reload 它自己；已经开着的收藏库要自己重新取词条并重绘，
+    // 否则静态文案和动态提示会一直停在旧语言，直到手动刷新。
+    const previousLanguage = changes[SETTINGS_KEY].oldValue?.language;
+    if (s.language && s.language !== previousLanguage) {
+      Promise.resolve(window.LaterOnI18n?.getLanguage?.()).then(() => {
+        window.LaterOnI18n?.applyStatic?.();
+        render();
+        renderProjects();
+      });
+    }
   }
   if (area === "local" && changes[CURRENT_ITEM_KEY]) {
     currentItemId = changes[CURRENT_ITEM_KEY].newValue || null;
@@ -3248,20 +3266,26 @@ function updateSelectionUI() {
   if (allBtn) allBtn.textContent = count > 0 && count >= visibleItems.length ? tr("deselectAll") : tr("selectAll");
 }
 
+// 批量条上的动作按视图分两组：普通视图（标已读 / 移动 / 删除）和回收站（恢复 / 彻底删除）。
+// 视觉上靠 hidden 切换，但 hidden 曾经被 `.bulk-actions button{display:inline-flex}` 压掉，
+// 两组按钮会同时露出来——「彻底删除」落在普通视图里就是一次不可撤销的真删除。
+// 所以每个入口再按视图守一道，不只依赖样式。
+const inTrashView = () => activeProject === "trash";
+
 async function bulkUpdate(patch) {
-  if (!selectedIds.size) return;
+  if (!selectedIds.size || inTrashView()) return;
   if (await commitItemMutation("update", new Set(selectedIds), patch)) finishBulk();
 }
 
 async function bulkMove(projectId) {
-  if (!selectedIds.size) return;
+  if (!selectedIds.size || inTrashView()) return;
   const result = await commitItemMutation("update", new Set(selectedIds), { projectId });
   if (result) finishBulk();
   return result;
 }
 
 function openBulkProjectPicker() {
-  if (!selectedIds.size || typeof window.openFolderPicker !== "function") return;
+  if (!selectedIds.size || inTrashView() || typeof window.openFolderPicker !== "function") return;
   const anchor = document.querySelector("#bulkProject");
   if (!anchor) return;
   const count = selectedIds.size;
@@ -3285,7 +3309,7 @@ function openBulkProjectPicker() {
 }
 
 async function bulkDelete() {
-  if (!selectedIds.size) return;
+  if (!selectedIds.size || inTrashView()) return;
   // 固定确认框所对应的网页，确认期间的选择变化不能改写删除目标。
   const ids = new Set(selectedIds);
   const count = ids.size;
@@ -3315,14 +3339,16 @@ async function bulkDelete() {
 }
 
 async function bulkRestore() {
-  if (!selectedIds.size) return;
+  if (!selectedIds.size || !inTrashView()) return;
   const result = await restoreItems([...selectedIds]);
   if (!result) return;
   finishBulk();
 }
 
 async function bulkPurge() {
-  if (!selectedIds.size) return;
+  // 只有回收站里才允许真删。普通视图里这个按钮本不该出现（样式已修），
+  // 这里再守一道：万一样式再被覆盖，也不会变成「点一下永久删除」。
+  if (!selectedIds.size || !inTrashView()) return;
   const result = await purgeItems([...selectedIds]);
   if (!result) return;
   finishBulk();
@@ -3335,7 +3361,7 @@ function selectedItemsInViewOrder() {
 }
 
 async function bulkOpenInNewWindow() {
-  if (!selectedIds.size) return;
+  if (!selectedIds.size || inTrashView()) return;
   const selected = selectedItemsInViewOrder();
   const targets = selected.map((item) => safeTarget(item.url)).filter(Boolean);
   if (!targets.length) { showToast(tr("noValidPages")); return; }
