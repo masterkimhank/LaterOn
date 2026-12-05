@@ -182,6 +182,73 @@
     };
   }
 
+  // 同步专用的快照：在用户可见的备份格式上多带一份「每条记录各自的时钟」。
+  // 为什么必须带：整份备份只有一个 exportedAt。拿它给所有记录盖时间戳的话，
+  // 「10 点改、12 点才导出」的旧内容会被当成 12 点的修改，反而盖掉另一台设备 11 点的修改。
+  // 用户手动导出的 JSON 仍然走 backup()，不带这个内部字段。
+  function snapshot(doc, now = Date.now()) {
+    const payload = backup(doc, now);
+    const stamps = {};
+    for (const group of GROUPS) {
+      const out = {};
+      for (const [id, record] of Object.entries(doc.records[group])) out[id] = record.stamp.slice();
+      stamps[group] = out;
+    }
+    payload.stamps = stamps;
+    return payload;
+  }
+
+  // snapshot 的反向：只有每组的时钟形状都合法才采用；否则返回 null，让调用方退回旧的 exportedAt 逻辑。
+  function restoreSnapshot(payload) {
+    const stamps = payload && payload.stamps;
+    if (!isObject(stamps)) return null;
+    const doc = empty();
+    for (const group of GROUPS) {
+      const groupStamps = stamps[group];
+      if (!isObject(groupStamps)) return null;
+      for (const [id, stamp] of Object.entries(groupStamps)) {
+        if (!safeId(id) || !Array.isArray(stamp) || stamp.length !== 2
+          || !Number.isSafeInteger(stamp[0]) || stamp[0] < 0
+          || stamp[0] >= Number.MAX_SAFE_INTEGER - 1000000 || !safeId(stamp[1])) return null;
+        doc.records[group][id] = { stamp: [stamp[0], stamp[1]], deleted: true };
+      }
+    }
+    const data = backupData(payload);
+    // 文件可能被外部工具 / 老版本改过：items 里多出来的条目没有对应的时钟。
+    // 这类条目退回「用导出时刻当时间」，而不是直接丢掉——丢掉就等于别人刚加的收藏消失。
+    const fallbackStamp = [Number.isSafeInteger(payload.exportedAt) ? payload.exportedAt : 0, "webdav-backup"];
+    for (const group of GROUPS) {
+      if (group === "projectSequence") {
+        // 项目顺序在快照里没有独立的值，按 projects 数组的先后还原。
+        const ids = (data.laterOnProjects || []).map((project) => project.id);
+        const existing = Object.values(doc.records.projectSequence)[0];
+        if (existing) { existing.deleted = false; existing.value = ids; }
+        else if (ids.length) doc.records.projectSequence.ids = { stamp: fallbackStamp.slice(), deleted: false, value: ids };
+        continue;
+      }
+      const ids = new Set(Object.keys(doc.records[group]));
+      if (Array.isArray(data[group])) for (const entry of data[group]) if (entry && entry.id) ids.add(entry.id);
+      else for (const id of Object.keys(data[group])) ids.add(id);
+      for (const id of ids) {
+        if (!safeId(id)) continue;
+        const value = Array.isArray(data[group])
+          ? data[group].find((entry) => entry && entry.id === id)
+          : (Object.hasOwn(data[group], id) ? data[group][id] : undefined);
+        if (value === undefined) {
+          // 有时钟但没有值 = 墓碑；保持原样。
+          continue;
+        }
+        if (doc.records[group][id]) {
+          doc.records[group][id].deleted = false;
+          doc.records[group][id].value = value;
+        } else {
+          doc.records[group][id] = { stamp: fallbackStamp.slice(), deleted: false, value };
+        }
+      }
+    }
+    return doc;
+  }
+
   // 反向：导入的 JSON（含老版本没有 readingPositions 的）变成内部数据，并逐条验形状。
   function backupData(payload) {
     if (!isObject(payload) || payload.type !== "lateron-backup" || payload.version !== 2
@@ -203,5 +270,5 @@
     return data;
   }
 
-  root.LaterOnSyncCore = { KEYS, empty, equal, validate, merge, delta, hasRecords, change, seed, activate, materialize, backupName, backup, backupData };
+  root.LaterOnSyncCore = { KEYS, empty, equal, validate, merge, delta, hasRecords, change, seed, activate, materialize, backupName, backup, backupData, snapshot, restoreSnapshot };
 })(globalThis);

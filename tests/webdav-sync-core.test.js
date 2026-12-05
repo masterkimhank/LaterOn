@@ -132,6 +132,35 @@ check("拒绝 __proto__ 作为 id",
     covers: JSON.parse('{"__proto__":"data:image/png;base64,AA"}')
   }), "syncInvalidData"));
 
+console.log("\n── 第 6.5 步：同步快照保留逐条时钟（旧修改不能靠晚导出翻盘）──");
+// 真实事故形态：A 在 10 点改了一条，直到 12 点才导出上传；B 在 11 点也改了同一条。
+// 如果远端把整份文件的 exportedAt(12 点) 当成这条记录的时间，A 的 10 点内容就会盖掉 B 的 11 点。
+const clockBase = Core.change(Core.empty(), data(), data({ laterOnItems: [item("r", { title: "v0" })] }), devA, 1000);
+const aEarly = Core.change(clockBase, Core.materialize(clockBase), data({ laterOnItems: [item("r", { title: "A-10点" })] }), devA, 10000);
+const bLater = Core.change(clockBase, Core.materialize(clockBase), data({ laterOnItems: [item("r", { title: "B-11点" })] }), devB, 11000);
+const snap = Core.snapshot(aEarly, 12000);
+const restored = Core.restoreSnapshot(JSON.parse(JSON.stringify(snap)));
+check("快照带着逐条时钟", Array.isArray(snap.stamps?.laterOnItems?.r),
+  JSON.stringify(snap.stamps?.laterOnItems?.r));
+check("恢复后保留原始时钟，不是导出时刻",
+  restored?.records?.laterOnItems?.r?.stamp?.[0] === 10000,
+  String(restored?.records?.laterOnItems?.r?.stamp?.[0]));
+const mergedLate = Core.merge(bLater, Core.merge(clockBase, restored));
+check("较晚的 B 修改不会被较早的 A 靠晚导出覆盖",
+  Core.materialize(mergedLate).laterOnItems.find((entryItem) => entryItem.id === "r")?.title === "B-11点",
+  Core.materialize(mergedLate).laterOnItems.find((entryItem) => entryItem.id === "r")?.title);
+check("旧格式（没有 stamps）仍能读，退回旧的导出时刻逻辑",
+  Core.restoreSnapshot(JSON.parse(JSON.stringify(Core.backup(aEarly, 12000)))) === null);
+// 文件可能被别的工具手工加过条目：它没有时钟，也不能因此消失。
+const foreignSnap = JSON.parse(JSON.stringify(snap));
+foreignSnap.items.push(item("external", { title: "别的工具加的" }));
+const withForeign = Core.restoreSnapshot(foreignSnap);
+check("没有时钟的外来条目不会丢（退回导出时刻）",
+  withForeign?.records?.laterOnItems?.external?.deleted === false,
+  JSON.stringify(withForeign?.records?.laterOnItems?.external?.stamp));
+check("接入合并后仍能看到外来条目",
+  Core.materialize(Core.merge(clockBase, withForeign)).laterOnItems.some((entryItem) => entryItem.id === "external"));
+
 console.log("\n── 第 7 步：validate 对畸形文档的态度 ──");
 check("合法文档通过", Core.validate(Core.change(Core.empty(), data(), data({ laterOnItems: [item("v1")] }), devA, 1)) !== null);
 check("拒绝错的 type", throws(() => Core.validate({ ...Core.empty(), type: "x" }), "syncInvalidData"));

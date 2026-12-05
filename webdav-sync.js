@@ -294,9 +294,14 @@
         remoteData = Core.backupData(payload);
         // 每台设备记住自己上次同步成功的基线。用它和完整远端备份对比，就能算出
         // 「远端删了什么」——不需要把内部同步日志写进用户能看到的导出 JSON。
-        remote = base
-          ? Core.change(base, Core.materialize(base), remoteData, "webdav-backup", payload.exportedAt)
-          : Core.activate(Core.seed(remoteData, "webdav-backup"), "webdav-backup", payload.exportedAt);
+        // 新版上传的快照带逐条时钟（stamps），直接按原始时间合并；没有 stamps 的旧文件
+        // 才退回「用导出时刻当整份文件的时间」——那正是旧修改盖掉新修改的来路。
+        const restored = Core.restoreSnapshot(payload);
+        remote = restored
+          ? Core.merge(base || Core.empty(), restored)
+          : (base
+            ? Core.change(base, Core.materialize(base), remoteData, "webdav-backup", payload.exportedAt)
+            : Core.activate(Core.seed(remoteData, "webdav-backup"), "webdav-backup", payload.exportedAt));
         Core.validate(remote);
       } else {
         // 兼容更早的快照/增量文件：读进来合并，旧文件不删；一旦有当日完整备份就以它为准
@@ -323,7 +328,7 @@
       const target = latestName && latestName > today ? latestName : today;
 
       if (target !== latestName || !Core.equal(data, remoteData)) {
-        const body = JSON.stringify(Core.backup(merged), null, 2);
+        const body = JSON.stringify(Core.snapshot(merged), null, 2);
         if (new TextEncoder().encode(body).length > MAX_BYTES) throw new Error("syncTooLarge");
         checkQuiet(manual);
         // 乐观锁：读到过 ETag 就带 If-Match；新建当天文件用 If-None-Match: *，
@@ -453,8 +458,12 @@
       return { ok: true };
     } finally {
       if (created) {
-        const removed = await request(config, "DELETE", {}, undefined, path, epoch);
-        if (!removed.ok && removed.status !== 404) throw new Error("syncTestCleanup");
+        // 清理失败不能抛：finally 里抛错会盖掉 try 里本来更准确的结论
+        // （连接明明是通的，用户却看到「测试失败」）。允许 PUT/GET 但禁止 DELETE
+        // 的 WebDAV 服务很常见，临时文件留一个不影响使用。
+        try {
+          await request(config, "DELETE", {}, undefined, path, epoch);
+        } catch { /* 清理是尽力而为 */ }
       }
     }
   }
