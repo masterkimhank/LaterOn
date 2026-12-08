@@ -40,6 +40,38 @@
 | — | 2026-12-03 | 修 bug | 存量：MAIN world 翻译状态挂在 window 上，页面脚本可干扰 | `content-translation.js` | `translation-isolation.test.js`（9 项） |
 | — | 2026-12-06 | 修 bug | 二轮审计 15 项 + 连带 1 项：批量永久删除可误触、同步时钟用导出时间、浮层监听泄漏、导入/清空绕过写队列等 | `library.css` `library.js` `settings.css` `settings.js` `sidepanel.js` `picker-ui.js` `content-translation.js` `webdav-sync*.js` `background.js` `backup-import.js`（新） | `picker-reopen.test.js`、`backup-import.test.js`、`ui-settings-sync.test.js`（新）；8 个既有测试追加 |
 | 1.77.0 | 2026-12-03 | 发版 | 回收站 + 上述 14 处缺陷修复合成一版 | `manifest.json` `CHANGELOG.md` `IMPROVEMENTS.md` | 单测 87/87、e2e 6/6 |
+| — | 2026-12-09 | 修 bug | 三轮审计 5 项：浮层确认失败静默关闭、同窗口旧浮层收错批次、进度条批次号跨 SW 重启失效、删项目拿旧快照整表写回、换封面分两次写 | `picker-ui.js` `content-folder-picker.js` `background.js` `library.js` `sidepanel.js` | `picker-reopen.test.js` / `save-all-tabs.test.js` / `save-progress.test.js` / `project-delete.test.js` 追加；`cover-save-failure.test.js` 重写；新增 `tests/helpers/project-delete.js` |
+
+---
+
+## 未发布 — 三轮缺陷审计：5 项（2026-12-09）
+
+接着上一轮的 16 项再查一遍「同类代码在别处是否还有同样的问题」与几个新维度。基线 `test-all` 90/90 全绿，说明下面 5 项都在既有覆盖之外。这轮所有断言先写「能精确报红的版本」再修（第一版 `④⑤` 只断言「提示非空」，被自己的反证抓出是假绿，已改成断言具体文案）。
+
+### A. 交互与数据正确性（P1）
+
+- **浮层确认失败被当成成功。** `picker-ui.js` 只在 `onPick` 返回 `{ok:false}` 时留在原地，其余一律 `close()`；而三条真实失败路径都没有返回值：网页浮层里 `safeRuntimeMessage` 把失效上下文吞成 `null`、卡片「所属项目」`updateItem` 失败 `return`（undefined）、批量移动 `bulkMove` 失败 `return`（undefined）。用户在浮层上点「收藏」，浮层安静关掉，实际一篇没保存。改法：失败分支提示改 `result.error || copy.failed`；`content-folder-picker.js` 把 `null` 归一成 `{ok:false}`；`library.js` 两处 `onPick` 失败显式回 `{ok:false, error: operationFailed}`。
+- **同一窗口第二个浮层覆盖第一个的批次。** 槽位是 `laterOnPendingBatch:<windowId>`，同窗口再按一次快捷键就把槽换成新批次，旧浮层仍留在网页上；它点确认时后台按 `sender.tab.windowId` 取槽，收的是**新那一批**（还进到旧浮层上选的项目里），取消则把新批次删掉。改法：每批生成 `token`（`Date.now().toString(36)` + 随机尾，不依赖 `crypto.randomUUID`），随 payload 下发、确认/取消带回；`pickPendingBatch` 带令牌时只认令牌相同的那批（窗口信息缺失也靠令牌，比「全场唯一才认领」更准）；`claimPendingBatch` 挑不到自己的槽时返回 `{stale:true}` 且**不删新批次**，`confirmBatchSave` 给出「这一批已被替换，请到最新的选择框里确认」。旧浮层（升级前注入）不带令牌，仍走原路径。
+
+### B. 后台与页面的一致性（P1/P2）
+
+- **进度条批次号跨 SW 重启失效。** `saveProgressSeq` 初值 0，页面 `saveProgressLastId` 只增不减；SW 被回收后新批次 `id=1`，撞上 `if (id < lastId) return`，整批进度（含 `phase:done`）被丢——收藏成功但顶部进度条不出现、结果 toast 也不弹。改法：初值改 `Date.now()`（和 `showPickerOverlay` 的 `runId` 同一思路）。
+- **删项目拿页面旧快照整表写回。** `library.js` 原来用内存里的 `items` / `projects` 拼出索引 + 详情 + 封面 + 顺序一次 `set`；确认框弹着时另一处刚收藏的一篇会被这次写回抹掉（不进回收站，撤不回来），另一处改的项目名也会被回滚。改法：新增后台 `deleteProjectRecord()`（`DELETE_PROJECT` 消息），在 `queueItemWrite` 里重新读存储再算、一次 `set` 提交七个键；页面只发消息 → `ItemStore.load` + 三个键重读 → 重画。
+- **换封面分两次写。** 先前先写 `laterOnCovers`、再走更新队列改 `local://` 指针；第二次失败留下孤儿大图（几十上百 KB，没有清理入口）或反过来的破图。改法：`mutateItems` 新增 `cover` 参数，本体与指针同一次 `set`；`commitItemMutation` / `updateItem` 透传；库页与侧栏编辑框都改走它，两处 `saveCovers()` 变成死代码，随之删掉。
+
+### 踩坑
+
+- **字符串替换要断言命中。** 反证时用 Python 替换回旧代码，文件是 CRLF、pattern 写成 `\n` 会**静默不替换**，于是「反证失败」看起来像「断言恒真」。后来统一成「归一成 LF → 断言 `old in s` → 替换 → 写回 CRLF」，五处反证才都精确报红。
+- **`close()` 有 260ms 退场动画。** 浮层「没关掉」的断言必须等够 320ms，否则看的是还没移除的宿主（第一版断言也是这么绿的）。
+- **侧栏进度收尾是 2.6 秒后自动收起**，不是立刻 `hidden`；另外留一条 `phase:save` 不收尾，秒表的 `setInterval` 会让测试进程不退出。
+- **`sendFromPage` 的桩原来没带 `sender.tab.windowId`**，分窗口那条路径根本没被测到；补上 `windowId:1`（真实 content script 一定带）后才走得到。
+- 删项目的测试不再在桩里重写过滤逻辑：新增 `tests/helpers/project-delete.js`，把 `background.js` 里那段真实函数切出来跑（和 `item-mutation` 同一套路），否则后台改坏了测试照样绿。
+- `edit-item.test.js` 有一条**静态正则**绑死了 `updateItem(item.id, patch)` 的写法，加第三个参数就红；放宽成可选参数，别让它限制实现。
+- `panel-fast-open.test.js` 在 `test-all` 的 4 路并发下偶发红（1200ms / 2600ms / 12s 三个阈值都对 CPU 竞争敏感），单独跑 3/3 绿、本轮两次全量也绿——记在这里，别把它当回归。
+
+### 验证
+
+单测 90 个文件 90/90（新增断言 4 处、重写 1 个测试、新增 1 个 helper）；`background.js` 体积预算 133000 → 140000（令牌链路约 5.2KB，主要是注释）；e2e 6/6；五处反证分别精确红在「提示没换文案 / 上下文失效仍关掉浮层」「旧令牌确认被接受、新批次被吃掉」「批次号退回 2」「确认期间新收藏被抹成空」「`set` 里没有 covers、封面上传丢本体」，恢复后全绿。
 
 ---
 
