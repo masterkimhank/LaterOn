@@ -364,7 +364,8 @@
         busy = false;
         confirmBtn.disabled = false;
         applyLabel();
-        if (result.error) summaryEl.textContent = result.error;
+        // 调用方没带具体原因时也得说点什么：静默留在原地，用户会以为点了没反应。
+        summaryEl.textContent = result.error || copy.failed;
         return;
       }
       close();

@@ -47,7 +47,13 @@ function showFolderPickerOverlay(payload) {
       const response = await safeRuntimeMessage({ type: "CREATE_PROJECT", name });
       return response?.project || null;
     },
-    onPick: (projectId) => safeRuntimeMessage({ type: "CONFIRM_BATCH_SAVE", projectId }),
+    // 消息发不出去时不能当成功：扩展重新加载 / 更新后，网页里残留的浮层还能点，
+    // 但 chrome.runtime 已经失效，safeRuntimeMessage 只会给出 null。若照旧关掉浮层，
+    // 用户会以为「这一批已经收藏好了」，实际一篇都没保存。返回 ok:false 留在原地报错。
+    onPick: async (projectId) => {
+      const response = await safeRuntimeMessage({ type: "CONFIRM_BATCH_SAVE", projectId });
+      return response || { ok: false };
+    },
     onCancel: () => safeRuntimeMessage({ type: "CANCEL_BATCH_SAVE" })
   });
 }

@@ -3069,7 +3069,7 @@ function openCardProjectPicker(card, item, select) {
       if (![...select.options].some((option) => option.value === projectId)) {
         fillProjectSelect(select, projectId, name);
       }
-      if (!await updateItem(item.id, { projectId })) return;
+      if (!await updateItem(item.id, { projectId })) return { ok: false, error: tr("operationFailed") };
       const latest = items.find((entry) => entry.id === item.id);
       clearSearch();
       updateCard(card, latest);
@@ -3302,7 +3302,9 @@ function openBulkProjectPicker() {
     onCreateProject: createProjectFromPicker,
     onPick: async (projectId, name) => {
       const result = await bulkMove(projectId || null);
-      if (!result) return;
+      // 失败必须显式回 ok:false：没有返回值会被浮层当成「成功」，一并关掉，
+      // 已经选好的目标项目和这一次点击就都白做了。
+      if (!result) return { ok: false, error: tr("operationFailed") };
       showToast(tr("bulkMoved", { n: result.affected, name: name || tr("inbox") }));
     }
   });

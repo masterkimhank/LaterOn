@@ -32,6 +32,9 @@ const key = (name) => window.dispatchEvent(new window.KeyboardEvent("keydown", {
   key: name, bubbles: true, cancelable: true
 }));
 const folders = [{ id: "p1", name: "项目一", count: 0 }];
+// 浮层挂在 shadow DOM 里（样式不被页面污染），所以按钮和文案都得从 shadowRoot 上找。
+const pickerHost = () => window.document.getElementById("lateron-folder-picker");
+const $p = (selector) => pickerHost()?.shadowRoot?.querySelector(selector) || null;
 
 (async () => {
   console.log("── ① 连续打开两次，只按一次回车 ──");
@@ -68,6 +71,59 @@ const folders = [{ id: "p1", name: "项目一", count: 0 }];
   key("Enter");
   await tick();
   check("两次打开各自提交一次，共两次", again.join(",") === "a,b", again.join(","));
+
+  console.log("\n── ④ onPick 回 ok:false 时留在浮层里说明原因 ──");
+  // 事故形态：调用方失败后 return（没有返回值），浮层当成「成功」一并关掉，
+  // 已经选好的项目和这次点击就都白做了，页面上一点反馈都没有。
+  let failedCalls = 0;
+  window.openFolderPicker({
+    folders,
+    onPick: () => { failedCalls += 1; return { ok: false }; }
+  });
+  $p(".lon-primary").click();
+  // 关闭有 260ms 退场动画才真正移除宿主；等够再断言，否则「关掉了」也会看得见。
+  await tick(320);
+  check("失败时浮层没有关掉", !!pickerHost());
+  // 断言具体文案，不只断言「非空」：summary 本来就有「共 1 个标签页…」的说明，
+  // 只要不是空白，写坏了也能混过去（这轮的第一版断言就是这么假绿的）。
+  check("提示换成了失败文案",
+    ($p(".lon-summary")?.textContent || "").trim() === "操作失败，请重试。",
+    $p(".lon-summary")?.textContent);
+  check("确认按钮恢复可点（能再试一次）", $p(".lon-primary")?.disabled === false);
+  check("只回调了一次", failedCalls === 1, String(failedCalls));
+  key("Escape");
+  await tick();
+
+  console.log("\n── ⑤ 扩展重新加载后网页里残留的浮层：确认失败不能当成功 ──");
+  // 事故形态：扩展重新加载 / 更新后，旧网页里的浮层还能点，但 chrome.runtime 已失效。
+  // sendMessage 同步抛错被安全包装吞成 null，浮层于是安静地关掉——用户以为这一批收藏好了，
+  // 实际一篇都没保存，也没有任何提示。
+  window.chrome = {
+    runtime: {
+      sendMessage: () => { throw new Error("Extension context invalidated"); },
+      getURL: () => ""
+    }
+  };
+  const payloadNode = window.document.createElement("script");
+  payloadNode.id = "lateron-picker-payload-data";
+  payloadNode.type = "application/json";
+  payloadNode.textContent = JSON.stringify({
+    language: "zh-CN",
+    folders: [{ id: "p1", name: "项目一", count: 0 }],
+    selected: "p1",
+    pages: [{ title: "待收藏的文章" }],
+    savedCount: 1
+  });
+  window.document.body.append(payloadNode);
+  window.eval(fs.readFileSync(path.join(ROOT, "content-folder-picker.js"), "utf8"));
+  await tick(30);
+  check("浮层按 payload 打开了", !!pickerHost());
+  $p(".lon-primary").click();
+  await tick(320);
+  check("上下文失效时浮层没有关掉", !!pickerHost());
+  check("并且把提示换成了失败文案",
+    ($p(".lon-summary")?.textContent || "").trim() === "操作失败，请重试。",
+    $p(".lon-summary")?.textContent);
 
   console.log(failures ? `\n有 ${failures} 项失败` : "\n全部检查通过 🎉");
   process.exit(failures ? 1 : 0);
