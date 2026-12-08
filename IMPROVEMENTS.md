@@ -67,11 +67,21 @@
 - **`sendFromPage` 的桩原来没带 `sender.tab.windowId`**，分窗口那条路径根本没被测到；补上 `windowId:1`（真实 content script 一定带）后才走得到。
 - 删项目的测试不再在桩里重写过滤逻辑：新增 `tests/helpers/project-delete.js`，把 `background.js` 里那段真实函数切出来跑（和 `item-mutation` 同一套路），否则后台改坏了测试照样绿。
 - `edit-item.test.js` 有一条**静态正则**绑死了 `updateItem(item.id, patch)` 的写法，加第三个参数就红；放宽成可选参数，别让它限制实现。
-- `panel-fast-open.test.js` 在 `test-all` 的 4 路并发下偶发红（1200ms / 2600ms / 12s 三个阈值都对 CPU 竞争敏感），单独跑 3/3 绿、本轮两次全量也绿——记在这里，别把它当回归。
+- `panel-fast-open.test.js` 在 `test-all` 的 4 路并发下偶发红（1200ms / 2600ms / 12s 三个阈值都对 CPU 竞争敏感）。**这一轮已把它改成条件等待并修掉一个被它掩盖的真缺陷，见下节 C。**
+
+### C. 复查补记：踩坑收尾（同日）
+
+不新增功能，只把上一节「踩坑」里两条**还没真正处理**的收掉。基线 90/90、6/6，两条都做了反证。
+
+- **`#cardGrid` 的 `hidden` 从来没生效过（P2，潜在）。** `syncViewUI()` 写 `grid.hidden = board`，但 `library.css` 里 `.grid { display: grid }` 是作者样式，压过浏览器给 `[hidden]` 的默认 `display:none`——属性为 true、计算样式仍是 `grid`。今天看不出问题纯属巧合：`renderBoards()` 第一件事就是 `grid.replaceChildren()`，空的栅格高度为 0。改法：补 `.grid[hidden] { display: none; }`（和 `.board-grid[hidden]`、`.close-tabs[hidden]` 同一约定）。**这类问题 jsdom 断言不了**，在 `tests/e2e/library-actions.spec.js` 开头加真浏览器断言：图板视图下 `getComputedStyle(#cardGrid).display === "none"`。反证：删掉那条规则 → `hidden=true display=grid`，精确红。
+- **「本机 localStorage 慢就停用秒开快照」只拦住了排期阶段（P2，真缺陷）。** `saveSlimCache()` 在排期时判一次 `localStorageSlow`，然后 300ms 后才真正写；而「慢」这个结论要等读完数据才测得出来（`seg.cache > 400`），通常正好落在这 300ms 里。于是慢机器上每次打开侧栏仍会同步阻塞地写一次大 JSON——正是这个开关想避免的事。改法：定时器回调里再判一次 `localStorageSlow`。**旧断言是假绿**：它在 60ms 就检查「没有写入」，抢在 300ms 定时器之前，永远看不到这次写入；改成先等「已识别为慢」，再等 400ms 观察，才暴露出问题。反证：去掉回调里的判断 → 快照里出现 `s-1`，精确红。
+- **测试不再拿固定毫秒当条件。** `panel-fast-open.test.js` 全面改成 `waitUntil` / `checkEventually`：缓存首屏、存储回填、封面搬家、弹窗开合、诊断落盘、提示条亮起都等「条件成立」；500 条分批补齐从「固定 5 秒」改成「最多等 30 秒，等到 500 张为止」（63 批 × 16ms 在 4 路并发下本来就不止 5 秒）；「第一批正好 8 张」改用 `MutationObserver` 抓第一次插入的瞬间来数，不再赌「等 1 毫秒时第二批发没发」。另外两处断言本身把机器速度写进去了：慢横幅原来只认 `9.9 / 10.0 / 9.x 秒`，现在解析数字断言 `≥ 9`；「0.8 秒不该弹横幅」原来只留 1 秒余量（阈值 2000ms），改成 300ms 留 1.7 秒余量，阈值另一侧仍由 2500ms 的用例覆盖。
 
 ### 验证
 
 单测 90 个文件 90/90（新增断言 4 处、重写 1 个测试、新增 1 个 helper）；`background.js` 体积预算 133000 → 140000（令牌链路约 5.2KB，主要是注释）；e2e 6/6；五处反证分别精确红在「提示没换文案 / 上下文失效仍关掉浮层」「旧令牌确认被接受、新批次被吃掉」「批次号退回 2」「确认期间新收藏被抹成空」「`set` 里没有 covers、封面上传丢本体」，恢复后全绿。
+
+补记（C 节）后的复核：单测 90/90（70 秒）、e2e 6/6（137 秒，`library-actions` 新增 2 条真浏览器断言）；两条反证分别是 `hidden=true display=grid` 与「快照里出现 `s-1`」，恢复后全绿。
 
 ---
 
