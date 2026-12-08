@@ -118,6 +118,9 @@ const dragEvent = (el, type, dataTransfer) => {
 window.eval(i18nSource);
 window.eval(dialogSource);
 require('./helpers/item-mutation')(window);
+// 删项目现在由后台写队列执行（页面只发消息 + 重新读回来画），
+// 这里装的是 background.js 里的真实代码，否则页面只会收到桩里的 {ready:true}。
+require('./helpers/project-delete')(window);
 window.eval(librarySource);
 
 const projectRows = () => [...document.querySelectorAll("#projectList .project-row")];

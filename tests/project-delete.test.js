@@ -154,6 +154,9 @@ const midOf = (index) => topOf(index) + ROW_HEIGHT / 2;
 window.eval(itemStoreSource);
 window.eval(dialogSource);
 require('./helpers/item-mutation')(window);
+// 删项目现在由后台在写队列里做（页面只发消息 + 重新读回来画），
+// 所以这里装的是 background.js 里那段真实代码，而不是在桩里另写一遍过滤逻辑。
+require('./helpers/project-delete')(window);
 window.eval(librarySource);
 
 (async () => {
@@ -220,6 +223,41 @@ window.eval(librarySource);
   check("回收站条目的封面留着", store.laterOnCovers.dead9 === "dead-cover", JSON.stringify(store.laterOnCovers));
   check("回收站条目的详情留着（恢复后原样回来）", store.laterOnItemDetails?.dead9?.description === "已删摘要", JSON.stringify(store.laterOnItemDetails));
   check("活跃条目的封面和详情被清掉", !store.laterOnCovers.live9 && !store.laterOnItemDetails?.live9, JSON.stringify(store.laterOnItemDetails));
+
+  // 第三轮：确认框还开着的时候，另一处（侧栏 / 另一个标签页）刚收藏了一篇。
+  // 以前页面拿自己内存里的 items 拼整表写回去，这一篇会连详情、封面一起消失，
+  // 而且不进回收站；现在整表读改写交给了后台写队列，它会重新读存储再算。
+  const lateAt = now - 1000;
+  await window.chrome.storage.local.set({
+    laterOnProjects: [mkProject("p10", "会被删的项目")],
+    laterOnItems: [
+      { id: "live10", title: "项目里的", description: "摘要", image: "", favicon: "", source: "a.com", projectId: "p10", url: "https://a.com/live10", savedAt: now, read: false, status: "unread" }
+    ],
+    laterOnItemDetails: { live10: { description: "摘要", image: "" } },
+    laterOnCovers: {},
+    laterOnOrder: { p10: ["live10"], all: ["live10"] },
+    laterOnActiveProject: "all"
+  });
+  await tick(30);
+  pending = window.deleteProject("p10");
+  await tick(30);
+  // 直接落到存储里，连 onChanged 都不发：模拟 storage 事件还没送达 / 被合并的那一刻，
+  // 这一页手里那份 items 一定是旧的。旧实现拿它拼整表写回去，fresh10 就没了。
+  store.laterOnItems = [
+    ...store.laterOnItems,
+    { id: "fresh10", title: "刚在别处收藏的", description: "新摘要", image: "", favicon: "", source: "b.com", projectId: null, url: "https://b.com/fresh", savedAt: lateAt, read: false, status: "unread" }
+  ];
+  store.laterOnItemDetails = { ...store.laterOnItemDetails, fresh10: { description: "新摘要", image: "" } };
+  click(document.querySelector(".lod-ok"));
+  await pending;
+  await tick();
+  check("确认期间别处新收藏的条目没有被一起抹掉",
+    store.laterOnItems.some((item) => item.id === "fresh10"),
+    JSON.stringify(store.laterOnItems.map((item) => item.id)));
+  check("它的详情也还在（不是只留一条空壳）",
+    store.laterOnItemDetails?.fresh10?.description === "新摘要",
+    JSON.stringify(store.laterOnItemDetails?.fresh10));
+  check("要删的那篇照常删掉", !store.laterOnItems.some((item) => item.id === "live10"));
 
   check("无页面错误", !errors.length, errors.join(" | "));
   if (failures) process.exitCode = 1;

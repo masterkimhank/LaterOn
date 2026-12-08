@@ -2733,11 +2733,9 @@ async function deleteProject(id) {
   if (!project) return;
   // 删项目连带删的是「还在项目里的」网页。已经进了回收站的条目不算：
   // 它们随时可能被恢复，而恢复分支本来就会把「项目已不存在」的归属清空
-  // （见 background.js mutateItems 的 restore），这里只做同一件事，
+  // （见 background.js mutateItems 的 restore），后台那边只做同一件事，
   // 不越过回收站直接把条目抹掉——否则「回收站里的东西只由你手动清空」就破了。
-  const inProject = items.filter((item) => item.projectId === id && !item.deletedAt);
-  const trashedInProject = items.filter((item) => item.projectId === id && item.deletedAt);
-  const affected = inProject.length;
+  const affected = items.filter((item) => item.projectId === id && !item.deletedAt).length;
   const confirmed = await LaterOnDialog.confirm({
     tone: "danger",
     title: tr("deleteProjectTitle", { name: project.name }),
@@ -2747,27 +2745,34 @@ async function deleteProject(id) {
     confirmText: tr("deleteProject")
   });
   if (!confirmed) return;
-  projects = projects.filter((entry) => entry.id !== id);
-  const deletedIds = new Set(inProject.map((item) => item.id));
-  items = items
-    .filter((item) => !deletedIds.has(item.id))
-    .map((item) => trashedInProject.includes(item) ? { ...item, projectId: null } : item);
-  // 封面与顺序只跟着「真被删的」走；回收站条目的封面要留着，恢复后原样回来。
-  covers = Object.fromEntries(Object.entries(covers).filter(([itemId]) => !deletedIds.has(itemId)));
-  orders = Object.fromEntries(Object.entries(orders)
-    .filter(([scope]) => scope !== id)
-    .map(([scope, ids]) => [scope, ids.filter((itemId) => !deletedIds.has(itemId))]));
-  // 删项目会连带删掉里面的收藏：详情表也得跟着重建（只留剩下的这些）。
-  const patch = { [PROJECTS_KEY]: projects, ...ItemStore.writePatch(items, {}), [COVERS_KEY]: covers, [ORDER_KEY]: orders };
-  if (deletedIds.has(currentItemId)) patch[CURRENT_ITEM_KEY] = null;
-  await chrome.storage.local.set(patch);
-  if (activeProject === id) {
-    activeProject = "all";
-    await chrome.storage.local.set({ [ACTIVE_PROJECT_KEY]: "all" });
+
+  // 整表读改写交给后台：这一页手里的 items / projects 是内存快照（可能是几十毫秒前的），
+  // 自己拼一整张表写回去，会把另一处刚收藏的条目连封面、详情一起抹掉——那是真删除，
+  // 回收站里也找不回来。后台在写队列里重新读存储再算，这里只负责重新读回来画。
+  let result = null;
+  try {
+    result = await chrome.runtime.sendMessage({ type: "DELETE_PROJECT", projectId: id });
+  } catch {
+    result = null;
   }
+  if (!result?.ok) {
+    showToast(tr("operationFailed"));
+    return;
+  }
+
+  const [loaded, stored] = await Promise.all([
+    ItemStore.load(chrome.storage.local),
+    chrome.storage.local.get([PROJECTS_KEY, COVERS_KEY, ORDER_KEY])
+  ]);
+  items = loaded.items;
+  projects = stored[PROJECTS_KEY] || [];
+  covers = stored[COVERS_KEY] || {};
+  orders = stored[ORDER_KEY] || {};
+  if (activeProject === id) activeProject = "all";   // ACTIVE_PROJECT_KEY 后台已经改成 all
   renderProjects();
   render();
-  showToast(tr(affected ? "projectDeletedWithItems" : "projectDeleted", { name: project.name, n: affected }));
+  const name = result.name || project.name;
+  showToast(tr(result.affected ? "projectDeletedWithItems" : "projectDeleted", { name, n: result.affected }));
 }
 
 function openFolderMenu(projectId, x, y) {

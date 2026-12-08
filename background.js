@@ -926,6 +926,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .catch(error => sendResponse({ ok: false, error: error.message }));
     return true;
   }
+  if (message.type === "DELETE_PROJECT") {
+    deleteProjectRecord(message.projectId)
+      .then(sendResponse)
+      .catch((error) => sendResponse({ ok: false, error: error.message }));
+    return true;
+  }
   if (message.type === "SAVE_ITEM") {
     saveItem(message.item)
       .then(sendResponse)
@@ -2081,6 +2087,61 @@ async function createProject(name) {
     const project = { id: crypto.randomUUID(), name: clean, createdAt: Date.now() };
     await chrome.storage.local.set({ [PROJECTS_KEY]: [...projects, project] });
     return { ok: true, project, existed: false };
+  });
+}
+
+// 删项目：连带删掉「还在项目里」的收藏；已经进了回收站的不连坐，只摘掉失效的归属
+// （它们只由用户手动清空，恢复分支本来也会清掉悬空 projectId）。
+// 为什么放在后台写队列里：收藏库手里那份 items / projects 是页面内存里的快照，
+// 直接拿它拼整表写回去，会把另一处刚收藏的条目连详情、封面一起抹掉（不可撤销的真删除）。
+// 这里在读队列里重新读一遍存储再算，页面只管重新读回来画。
+async function deleteProjectRecord(projectId) {
+  if (typeof projectId !== "string" || !projectId) return { ok: false, error: "项目不存在" };
+  return queueItemWrite(async () => {
+    const stored = await chrome.storage.local.get([
+      PROJECTS_KEY, STORAGE_KEY, COVERS_KEY, ORDER_KEY,
+      ItemStore.DETAILS_KEY, CURRENT_ITEM_KEY, ACTIVE_PROJECT_KEY
+    ]);
+    const projects = stored[PROJECTS_KEY] || [];
+    const project = projects.find((entry) => entry.id === projectId);
+    if (!project) return { ok: false, error: "项目不存在" };
+
+    const items = stored[STORAGE_KEY] || [];
+    // 只数「还在项目里、没进回收站」的：确认框里报的数量和真正删掉的数量必须一致。
+    const deletedIds = new Set(
+      items.filter((item) => item.projectId === projectId && !item.deletedAt).map((item) => item.id)
+    );
+    const nextItems = items
+      .filter((item) => !deletedIds.has(item.id))
+      // 回收站里原本属于这个项目的条目：项目没了，归属也留不住，但条目本身要留着。
+      .map((item) => (item.projectId === projectId ? { ...item, projectId: null } : item));
+
+    const covers = {};
+    for (const [itemId, data] of Object.entries(stored[COVERS_KEY] || {})) {
+      if (!deletedIds.has(itemId)) covers[itemId] = data;
+    }
+    // 详情表同样只去掉真被删的那几条；回收站条目的摘要要留着，恢复后原样回来。
+    const details = {};
+    for (const [itemId, detail] of Object.entries(stored[ItemStore.DETAILS_KEY] || {})) {
+      if (!deletedIds.has(itemId)) details[itemId] = detail;
+    }
+    const orders = {};
+    for (const [scope, ids] of Object.entries(stored[ORDER_KEY] || {})) {
+      if (scope === projectId) continue;
+      orders[scope] = Array.isArray(ids) ? ids.filter((itemId) => !deletedIds.has(itemId)) : ids;
+    }
+
+    // 索引、详情、封面、顺序、项目列表、当前阅读标记、当前项目：一次 set 提交，没有中间态。
+    const write = {
+      [PROJECTS_KEY]: projects.filter((entry) => entry.id !== projectId),
+      ...ItemStore.writePatch(nextItems, details),
+      [COVERS_KEY]: covers,
+      [ORDER_KEY]: orders
+    };
+    if (deletedIds.has(stored[CURRENT_ITEM_KEY])) write[CURRENT_ITEM_KEY] = null;
+    if (stored[ACTIVE_PROJECT_KEY] === projectId) write[ACTIVE_PROJECT_KEY] = "all";
+    await chrome.storage.local.set(write);
+    return { ok: true, affected: deletedIds.size, name: project.name };
   });
 }
 
