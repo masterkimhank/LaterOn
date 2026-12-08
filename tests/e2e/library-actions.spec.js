@@ -54,6 +54,28 @@ const item = (patch) => ({
 
     const page = await openPage(api, "library.html", { viewport: DESKTOP });
 
+    // ── 0. 视图切换：hidden 必须真的隐藏 ────────────────
+    // #cardGrid 自己写了 display:grid，作者样式会压过浏览器给 [hidden] 的
+    // display:none。只断言 hidden 属性（jsdom 能做的）发现不了这个问题，
+    // 必须在真浏览器里量计算样式：属性为 true 但 display 仍是 grid 就是没藏住。
+    await waitFor(() => page.evaluate(() => document.querySelector("#boardGrid").children.length > 0), {
+      timeout: 15000,
+      message: "图板视图渲染完成",
+    });
+    const viewStyles = await page.evaluate(() => {
+      const card = document.querySelector("#cardGrid");
+      const board = document.querySelector("#boardGrid");
+      return {
+        cardHidden: card.hidden,
+        cardDisplay: getComputedStyle(card).display,
+        boardDisplay: getComputedStyle(board).display,
+      };
+    });
+    c.check("图板视图：卡片栅格的 hidden 真的生效（display:none）",
+      viewStyles.cardHidden && viewStyles.cardDisplay === "none",
+      `hidden=${viewStyles.cardHidden} display=${viewStyles.cardDisplay}`);
+    c.check("图板视图：图板栅格可见", viewStyles.boardDisplay !== "none", `display=${viewStyles.boardDisplay}`);
+
     // 「全部项目」是图板墙（一个类目一张板），卡片列表只出现在「等待整理」或
     // 单个项目里。这三条都没归类，所以进「等待整理」才看得见它们。
     await page.locator(".project-nav.inbox-card").click();

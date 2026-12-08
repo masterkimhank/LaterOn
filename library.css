@@ -302,6 +302,10 @@ select:hover { border-color: var(--card-line); }
    每列摊到约 208px —— 和旧版 210px 几乎一样大，**同样的卡片尺寸，一行多塞一张**。
    别再加 justify-content：1fr 已经铺满，写了反而在排不满时把整行推开（见 .board-grid 的注释）。 */
 .grid { position: relative; display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 24px 18px; }
+/* 自己写了 display:grid，浏览器给 [hidden] 的默认 display:none 就压不过它。
+   今天切到图板视图时 renderBoards() 会先把卡片清空，空的栅格看不出问题；但「没有子元素」
+   不等于「隐藏」——hidden 该生效就得生效，别让下一个人以为这里已经处理过了。 */
+.grid[hidden] { display: none; }
 .card {
   position: relative; overflow: hidden; min-width: 0;
   border: 1px solid var(--card-line); border-radius: var(--radius);
