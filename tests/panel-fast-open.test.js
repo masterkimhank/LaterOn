@@ -18,6 +18,22 @@ const check = (label, ok, extra = "") => {
   if (!ok) failures += 1;
 };
 const tick = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms));
+// 等条件成立再往下断言，别用固定毫秒赌机器多快：test-all 是 4 路并发跑，
+// CPU 一挤，固定等待就会出现「单独跑绿、全量偶发红」的假回归。
+// 超时不算通过，交给后面的断言报出实际值，而不是把整条测试挂死在循环里。
+const waitUntil = async (cond, timeoutMs = 8000) => {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (cond()) return true;
+    await tick(10);
+  }
+  return false;
+};
+const checkEventually = async (label, cond, actual = () => "", timeoutMs = 8000) => {
+  const ok = await waitUntil(cond, timeoutMs);
+  check(label, ok, ok ? "" : `等了 ${timeoutMs}ms 仍未成立${actual() ? "；实际：" + actual() : ""}`);
+  return ok;
+};
 
 const now = Date.now();
 const DATA_URL = "data:image/jpeg;base64,BIGCOVERDATA";
@@ -152,19 +168,20 @@ function boot({ store, pendingGet = false, cache = null, bootStartOffsetMs = 0, 
   };
   const envA = boot({ store: slowStore, pendingGet: true, cache: [makeItem({ id: "cached", title: "缓存里的旧标题" })] });
 
-  await tick(100); // 真实侧栏先绘制骨架，再通过两帧启动缓存渲染。
-  check("storage 没返回时列表已经画出来（用的是缓存）", !!envA.itemOf("cached"), `${envA.document.querySelectorAll("#items .item").length} 张可见`);
+  // 真实侧栏先绘制骨架，再通过两帧启动缓存渲染。等它画出来，而不是猜「100 毫秒够不够」。
+  await checkEventually("storage 没返回时列表已经画出来（用的是缓存）",
+    () => !!envA.itemOf("cached"),
+    () => `${envA.document.querySelectorAll("#items .item").length} 张可见`);
   check("缓存渲染不等待存储返回", envA.document.querySelectorAll("#items .item").length === 1);
   check("骨架屏已被撤掉", !envA.document.querySelector("#bootSkeleton"));
 
   envA.releaseGet();
-  await tick(100);
-  check("存储返回后按真数据重画", !!envA.itemOf("fresh") && !envA.itemOf("cached"));
-  // 写快照是「给下一次打开用的」，所以故意推迟到下一轮事件循环再写，
-  // 不让它挡住眼前这一次绘制 —— 这里多等一下再验。
-  await tick(400);
-  const cacheAfter = JSON.parse(envA.window.localStorage.getItem("laterOnPanelCache") || "[]");
-  check("最新数据已写回秒开缓存", cacheAfter.some((it) => it.id === "fresh"), JSON.stringify(cacheAfter.map((it) => it.id)));
+  await checkEventually("存储返回后按真数据重画", () => !!envA.itemOf("fresh") && !envA.itemOf("cached"));
+  // 写快照是「给下一次打开用的」，故意推迟 300ms 才写、不挡住眼前这次绘制；
+  // 等它落盘再验，不等「400 毫秒应该够了」。
+  await checkEventually("最新数据已写回秒开缓存",
+    () => JSON.parse(envA.window.localStorage.getItem("laterOnPanelCache") || "[]").some((it) => it.id === "fresh"),
+    () => (envA.window.localStorage.getItem("laterOnPanelCache") || "").slice(0, 80));
 
   // ═══ ② 骨架屏：无缓存、storage 慢时先占位 ═══
   console.log("\n── ② 骨架屏：无缓存时先显示占位，数据到了撤掉 ──");
@@ -172,8 +189,8 @@ function boot({ store, pendingGet = false, cache = null, bootStartOffsetMs = 0, 
   check("storage 没返回时显示骨架屏", !!envB.document.querySelector("#bootSkeleton") && envB.document.querySelectorAll("#bootSkeleton .skel-item").length >= 2);
   check("此时还没有真卡片", envB.document.querySelectorAll("#items .item").length === 0);
   envB.releaseGet();
-  await tick(100);
-  check("数据到了骨架屏撤掉、真卡片出现", !envB.document.querySelector("#bootSkeleton") && !!envB.itemOf("fresh"));
+  await checkEventually("数据到了骨架屏撤掉、真卡片出现",
+    () => !envB.document.querySelector("#bootSkeleton") && !!envB.itemOf("fresh"));
 
   // ═══ ③ 封面搬家：旧 base64 大图挪去单独的键 ═══
   console.log("\n── ③ 封面搬家：base64 大图挪进 laterOnCovers，条目只留指针 ──");
@@ -188,7 +205,8 @@ function boot({ store, pendingGet = false, cache = null, bootStartOffsetMs = 0, 
     laterOnCovers: {}
   };
   const envC = boot({ store: legacyStore });
-  await tick(100);
+  // 搬迁在数据到达后异步做，等指针真的改掉再看，不赌固定毫秒。
+  await waitUntil(() => legacyStore.laterOnItems.find((it) => it.id === "old-1")?.image === "local://old-1");
   const migrated = legacyStore.laterOnItems.find((it) => it.id === "old-1");
   check("条目里的 base64 换成了 local:// 指针", migrated?.image === "local://old-1", String(migrated?.image).slice(0, 40));
   check("封面本体进了 laterOnCovers 键", legacyStore.laterOnCovers?.["old-1"] === DATA_URL);
@@ -206,22 +224,22 @@ function boot({ store, pendingGet = false, cache = null, bootStartOffsetMs = 0, 
     laterOnCovers: { "has-cover": DATA_URL }
   };
   const envD = boot({ store: coverStore });
-  await tick(100);
+  await waitUntil(() => !!envD.itemOf("has-cover"));
   const clickDelete = () => envD.itemOf("has-cover").querySelector(".delete")
     .dispatchEvent(new envD.window.MouseEvent("click", { bubbles: true, cancelable: true }));
   clickDelete();
-  await tick(100);
   // 删除前先弹确认（危险操作，不能一点就没）
-  check("点删除先弹确认弹窗", !!envD.document.querySelector(".lod-root:not([hidden])"));
+  await checkEventually("点删除先弹确认弹窗", () => !!envD.document.querySelector(".lod-root:not([hidden])"));
   envD.document.querySelector(".lod-root:not([hidden]) .lod-cancel")
     .dispatchEvent(new envD.window.MouseEvent("click", { bubbles: true, cancelable: true }));
-  await tick(320);   // 弹窗有一段关闭动画，等它真正 resolve
+  // 弹窗有一段关闭动画，等它真的收起（关闭定时器比这里的等待先到期，顺序是确定的）。
+  await waitUntil(() => !envD.document.querySelector(".lod-root:not([hidden])"));
   check("点「取消」不会删除", !!envD.itemOf("has-cover"));
   clickDelete();
-  await tick(100);
+  await waitUntil(() => !!envD.document.querySelector(".lod-root:not([hidden])"));
   envD.document.querySelector(".lod-root:not([hidden]) .lod-ok")
     .dispatchEvent(new envD.window.MouseEvent("click", { bubbles: true, cancelable: true }));
-  await tick(320);
+  await waitUntil(() => !!(coverStore.laterOnItems || []).find((it) => it.id === "has-cover")?.deletedAt);
   // 软删除：条目与封面都还在，只是打了 deletedAt；真删封面得等彻底删除。
   const trashedItem = (coverStore.laterOnItems || []).find((it) => it.id === "has-cover");
   check("确认后条目进了回收站", !!trashedItem?.deletedAt, JSON.stringify(trashedItem));
@@ -241,16 +259,25 @@ function boot({ store, pendingGet = false, cache = null, bootStartOffsetMs = 0, 
   const envE = boot({ store: bigStore, pendingGet: true });
   check("数据还没到时不画任何卡片（也不占位）", envE.document.querySelectorAll("#items .item").length === 0);
   await tick(60); // 首帧骨架和 init 已完成，真实数据仍被闸门挡住。
+  // 第一批 8 张是在同一个任务里插完的，后续批次要等 16ms 定时器。
+  // 用 MutationObserver 抓「第一次插入」的瞬间来数，比「等 1 毫秒再数」稳：
+  // 后者在 4 路并发下偶尔会数到已经续画的第二批。
+  const listE = envE.document.querySelector("#items");
+  let firstBatchSeen = null;
+  const firstBatchObserver = new envE.window.MutationObserver(() => {
+    if (firstBatchSeen === null) firstBatchSeen = listE.children.length;
+  });
+  firstBatchObserver.observe(listE, { childList: true });
   envE.releaseGet();
-  await tick(1);
-  const firstBatch = envE.document.querySelectorAll("#items .item").length;
-  check("第一批只画 8 张（覆盖一屏，不一次性铺满）", firstBatch === 8, `${firstBatch} 张`);
+  await checkEventually("第一批卡片画出来了", () => firstBatchSeen !== null, () => "8 秒内没有插入任何卡片");
+  check("第一批只画 8 张（覆盖一屏，不一次性铺满）", firstBatchSeen === 8, `${firstBatchSeen} 张`);
   check("篇数统计仍然显示全部 500 篇", envE.document.querySelector("#itemCount")?.textContent === "500 篇", envE.document.querySelector("#itemCount")?.textContent);
-  // jsdom 比真实浏览器慢很多，给足时间把剩余批次跑完（机器卡一下 3 秒可能不够，放宽到 5 秒；
-  // 这里测的是「剩余批次最终会补上」，不是「必须在几秒内补完」）。
-  await tick(5000);
-  const afterIdle = envE.document.querySelectorAll("#items .item").length;
-  check("空闲时段把剩下的补齐", afterIdle === 500, `${afterIdle} 张`);
+  // 这里测的是「剩余批次最终会补上」，不是「必须在几秒内补完」——
+  // 500 条要分 63 批、每批隔 16ms，jsdom 本身又慢，固定 5 秒在并发下不够。
+  await checkEventually("空闲时段把剩下的补齐",
+    () => envE.document.querySelectorAll("#items .item").length === 500,
+    () => `${envE.document.querySelectorAll("#items .item").length} 张`, 30000);
+  firstBatchObserver.disconnect();
 
   // ═══ ⑥ 打开速度会被记进存储（设置页能看到）═══
   console.log("\n── ⑥ 每次打开都把分段耗时记进 laterOnPanelDiag ──");
@@ -262,7 +289,8 @@ function boot({ store, pendingGet = false, cache = null, bootStartOffsetMs = 0, 
     laterOnCovers: {}
   };
   const envF = boot({ store: diagStore });
-  await tick(40);
+  // 诊断是「数据读完、首屏画完」之后才写的，等它出现再看。
+  await waitUntil(() => typeof diagStore.laterOnPanelDiag?.total === "number");
   const record = diagStore.laterOnPanelDiag;
   check("写入了侧栏打开耗时记录", !!record && typeof record.total === "number", JSON.stringify(record));
   check("记录了「页面准备」用时", typeof record?.page === "number");
@@ -274,32 +302,42 @@ function boot({ store, pendingGet = false, cache = null, bootStartOffsetMs = 0, 
   // ═══ ⑥ 打开慢时，结论直接写在界面上 ═══
   console.log("\n── ⑥ 打开慢时，侧栏顶部直接写出「慢在哪一步」 ──");
   const slowOpen = boot({ store: slowStore, bootStartOffsetMs: 9000 });
-  await tick(100);
+  await checkEventually("慢的时候横幅显示出来了", () => {
+    const el = slowOpen.document.querySelector("#slowBanner");
+    return !!el && el.hidden === false;
+  });
   const banner = slowOpen.document.querySelector("#slowBanner");
-  check("慢的时候横幅显示出来了", banner && banner.hidden === false);
-  check("横幅里写明了总耗时", /9\.9|10\.0|9\.\d 秒/.test(banner?.textContent || ""), (banner?.textContent || "").split("\n")[0]);
+  // 只验「报出了真实秒数（≥ 9 秒）」，不锚定 9.9 这种具体小数：
+  // 并发跑的时候真实耗时本来就有几百毫秒浮动，写死小数位等于拿机器速度当断言。
+  const shownSeconds = Number((banner?.textContent || "").match(/(\d+\.\d)\s*秒/)?.[1]);
+  check("横幅里写明了总耗时", shownSeconds >= 9, `显示 ${shownSeconds} 秒`);
   check("横幅里点明是「准备页面」慢（不是数据慢）",
     /准备页面/.test(banner?.textContent || "") && /Chrome 打开侧边栏/.test(banner?.textContent || ""),
     (banner?.textContent || "").split("\n").slice(-1)[0]);
   check("慢的文件也记进了诊断", Array.isArray(slowOpen.store.laterOnPanelDiag?.slow), JSON.stringify(slowOpen.store.laterOnPanelDiag?.slow));
 
   const fastOpen = boot({ store: slowStore });
-  await tick(100);
+  // 「不该弹」是反向断言：先等诊断写完（说明判定已经做过了），再留一拍看它会不会冒出来。
+  await waitUntil(() => typeof fastOpen.store.laterOnPanelDiag?.total === "number");
+  await tick(50);
   check("快的时候不显示横幅（界面保持干净）",
     fastOpen.document.querySelector("#slowBanner")?.hidden === true);
 
-  // 0.8 秒左右是正常水平（冷启动时读一次本地存储本来就要几百毫秒），
-  // 不该弹横幅——弹出来反而像在报错。诊断照记，去设置页能翻。
-  const normalOpen = boot({ store: slowStore, bootStartOffsetMs: 850 });
-  await tick(100);
-  check("0.8 秒这种正常速度不弹横幅",
+  // 几百毫秒是正常水平（冷启动时读一次本地存储本来就要几百毫秒），不该弹横幅。
+  // 这里特意不用 850ms 贴着 2000ms 的阈值：只留 1 秒余量，4 路并发下真实耗时一抖
+  // 就跨过阈值，变成「单独跑绿、全量偶发红」的假回归。阈值另一侧由下面的 2500ms 覆盖。
+  const normalOpen = boot({ store: slowStore, bootStartOffsetMs: 300 });
+  await waitUntil(() => typeof normalOpen.store.laterOnPanelDiag?.total === "number");
+  await tick(50);
+  check("几百毫秒这种正常速度不弹横幅",
     normalOpen.document.querySelector("#slowBanner")?.hidden === true);
   check("但耗时照旧记进诊断（设置页能看到）",
     typeof normalOpen.store.laterOnPanelDiag?.total === "number",
     JSON.stringify(normalOpen.store.laterOnPanelDiag?.total));
 
   const twoSecOpen = boot({ store: slowStore, bootStartOffsetMs: 2500 });
-  await tick(100);
+  await waitUntil(() => typeof twoSecOpen.store.laterOnPanelDiag?.total === "number");
+  await tick(50);
   check("超过 2 秒才弹横幅", twoSecOpen.document.querySelector("#slowBanner")?.hidden === false);
 
   // ═══ ⑦ 骨架屏：覆盖整个界面轮廓，真界面此时不占位 ═══
@@ -320,7 +358,8 @@ function boot({ store, pendingGet = false, cache = null, bootStartOffsetMs = 0, 
   check("页面一开始带 .booting 标记", envG.document.body.classList.contains("booting"));
 
   envG.releaseGet();
-  await tick(100);
+  await waitUntil(() => !envG.document.querySelector("#bootSkeleton") && !!envG.itemOf("fresh")
+    && !envG.document.body.classList.contains("booting"));
   // ═══ ⑦b 封面上下铺满（只有真浏览器能看出来，这里用静态断言钉住）═══
   // 卡片的实际高度由右边的文字决定（标题、摘要各两行时约 106px），缩略图写死 92px
   // 就会在封面底下露出一截白。jsdom 没有排版，量不出来，只能盯 CSS 写法。
@@ -349,8 +388,9 @@ function boot({ store, pendingGet = false, cache = null, bootStartOffsetMs = 0, 
   const tip = domH.window.document.querySelector("#bootTip");
   check("刚打开时提示条是隐藏的（界面干净）", tip?.hidden === true);
   check("boot.js 提供了「内容就绪就撤占位」的出口", typeof domH.window.LaterOnBoot?.done === "function");
-  await tick(1500);
-  check("等超过 1.2 秒后提示条亮出来", tip?.hidden === false);
+  // 提示条由 boot.js 的秒表（每 100ms 一跳）在超过 1.2 秒后亮出来，等它亮。
+  await checkEventually("等超过 1.2 秒后提示条亮出来", () => tip?.hidden === false,
+    () => `hidden=${tip?.hidden}`, 6000);
   check("提示条上带实时秒数", /秒$/.test(domH.window.document.querySelector("#bootTipTime")?.textContent || ""),
     domH.window.document.querySelector("#bootTipTime")?.textContent);
   domH.window.LaterOnBoot.done();
@@ -372,7 +412,7 @@ function boot({ store, pendingGet = false, cache = null, bootStartOffsetMs = 0, 
     laterOnCovers: {}
   };
   const envSeg = boot({ store: segStore, cache: [makeItem({ id: "cached" })] });
-  await tick(60);
+  await waitUntil(() => typeof segStore.laterOnPanelDiag?.total === "number");
   check("读存储先发出去，再读本地缓存（两步并行，不是先缓存后存储）",
     envSeg.callOrder.indexOf("storage") < envSeg.callOrder.indexOf("cache"),
     envSeg.callOrder.join(" → "));
@@ -385,14 +425,21 @@ function boot({ store, pendingGet = false, cache = null, bootStartOffsetMs = 0, 
     typeof seg.firstPaint === "number" && seg.firstPaint <= seg.total,
     `首屏 ${seg.firstPaint} / 总计 ${seg.total} 毫秒`);
 
-  await tick(400);
-  const previewCache = JSON.parse(envE.window.localStorage.getItem("laterOnPanelCache") || "[]");
+  const readPreviewCache = () => JSON.parse(envE.window.localStorage.getItem("laterOnPanelCache") || "[]");
+  // 先等快照真的写出来：直接断言「≤ 12」的话，没写（0 条）也会通过，是假绿。
+  await checkEventually("秒开快照写出来了", () => readPreviewCache().length > 0,
+    () => `${readPreviewCache().length} 条`);
+  const previewCache = readPreviewCache();
   check("秒开快照最多只存 12 条（一屏预览，不复制整座数据库）",
     previewCache.length <= 12, `${previewCache.length} 条`);
 
   // 本机 localStorage 本身慢 → 记下来，并且后续不再反复读写它。
   const envSlowLs = boot({ store: segStore, cache: [makeItem({ id: "cached" })], slowCacheMs: 500 });
-  await tick(60);
+  await waitUntil(() => envSlowLs.store.laterOnPanelDiag?.localStorageSlow === true);
+  // 「之后不再写快照」是反向断言：确认识别之后，留一段时间看它会不会补写。
+  // 这里不能像原来那样只看 60 毫秒——写快照本身是 300 毫秒后才执行的定时器，
+  // 抢在它前面检查，等于没验证「定时器跑的时候也守着这条规则」（正是这一点曾经漏掉）。
+  await tick(400);
   check("本地缓存读得慢会被识别出来（之后停用秒开快照）",
     envSlowLs.store.laterOnPanelDiag?.localStorageSlow === true,
     `cache ${envSlowLs.store.laterOnPanelDiag?.cache} 毫秒`);
@@ -436,9 +483,10 @@ function boot({ store, pendingGet = false, cache = null, bootStartOffsetMs = 0, 
   console.log("\n── ⑫ 存储失败时保留上次快照，并给出可恢复提示 ──");
   const cachedItem = makeItem({ id: "still-here", title: "上次打开的内容" });
   const envError = boot({ store: {}, cache: [cachedItem], getError: "storage unavailable" });
-  await tick(100);
-  check("存储失败时仍显示上次快照", !!envError.itemOf("still-here"));
+  await checkEventually("存储失败时仍显示上次快照", () => !!envError.itemOf("still-here"));
+  await waitUntil(() => /显示上次打开的内容/.test(envError.document.querySelector("#status")?.textContent || ""));
   check("界面明确说明正在显示上次内容", /显示上次打开的内容/.test(envError.document.querySelector("#status")?.textContent || ""));
+  // 「不覆盖成空」是反向断言：留一段时间看它会不会被写没。
   await tick(400);
   check("失败不会把快照覆盖成空数组",
     JSON.parse(envError.window.localStorage.getItem("laterOnPanelCache") || "[]").some((item) => item.id === "still-here"));

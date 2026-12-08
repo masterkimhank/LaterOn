@@ -1725,6 +1725,10 @@ function saveSlimCache() {
   if (cacheSaveTimer) return;
   cacheSaveTimer = setTimeout(() => {
     cacheSaveTimer = null;
+    // 排期时判过一次，但 300 毫秒里可能才测出「本机 localStorage 慢」（判定要等读完数据）。
+    // 定时器真正跑的时候必须再看一眼，否则「识别为慢就停用快照」等于没做——
+    // 反而在慢机器上又同步阻塞地写了一次大 JSON。
+    if (localStorageSlow) return;
     try {
       // 回收站条目不进快照：它们不是侧栏该显示的内容，占着前 12 个槽位会让
       // 冷启动第一屏明明有收藏却空着，直到 storage 读回才纠正。
