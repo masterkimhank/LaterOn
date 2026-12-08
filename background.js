@@ -49,7 +49,7 @@ function queueItemWrite(task) {
 // 真正抹数据的是 purge（彻底删除 / 清空回收站），那时才清封面、顺序与详情。
 // 软删除期间封面与顺序都留着，恢复后能原位还原；同步时条目带着 deletedAt 一起走，
 // 其他设备也把它当已删（同样能从各自的回收站里恢复）。
-async function mutateItems({ operation, ids, patch = {} }) {
+async function mutateItems({ operation, ids, patch = {}, cover = null }) {
   if (!["delete", "restore", "purge", "update"].includes(operation) || !Array.isArray(ids) || ids.some(id => typeof id !== "string")) {
     throw new Error("Invalid item mutation");
   }
@@ -152,6 +152,14 @@ async function mutateItems({ operation, ids, patch = {} }) {
         if (!targets.has(item.id) || !item.projectId || known.has(item.projectId)) continue;
         nextItems[index] = { ...item, projectId: null };
       }
+    } else if (operation === "update" && cover && typeof cover.id === "string" && targets.has(cover.id)) {
+      // 换封面：本体（base64）在 covers 里，条目上只留 local://<id> 指针。两者必须
+      // 一次写完——分两次写时第二次失败，会留下「图在 covers 里、条目还指着旧值」的
+      // 孤儿大图，或者反过来的破图，而且没有任何清理入口。
+      const dataUrl = typeof cover.dataUrl === "string" ? cover.dataUrl : "";
+      if (dataUrl) nextCovers[cover.id] = dataUrl;
+      else delete nextCovers[cover.id];
+      write[COVERS_KEY] = nextCovers;
     }
     // 一次提交网页、详情、封面、顺序及当前阅读标记；失败时不返回成功结果。
     await chrome.storage.local.set(write);

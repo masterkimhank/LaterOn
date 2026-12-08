@@ -352,7 +352,8 @@ function partWiring() {
   check("两处都同步卡片标题 / 摘要", /setText\(card\.querySelector\("\.title-link h2"\)/.test(LIBRARY_SOURCE) && /setText\(article\.querySelector\("h2"\)/.test(sidepanelJs));
   // 行尾放宽成 \r?\n：Windows 上 core.autocrlf=true 检出的是 CRLF，
   // 只认 \n 会让这条断言在本机永远失败，跟代码本身没关系。
-  check("编辑后立刻重画卡片（不等存储广播）", /if \(!await updateItem\(item\.id, patch\)\) return;\s*\r?\n\s*\/\/.+\r?\n\s*render\(\);/.test(LIBRARY_SOURCE) && /render\(\);\s*\r?\n}/.test(sidepanelJs));
+  // 第三个参数（封面本体）可选：换封面时本体与 local:// 指针要一次写完（见 mutateItems）。
+  check("编辑后立刻重画卡片（不等存储广播）", /if \(!await updateItem\(item\.id, patch(?:, coverRequest)?\)\) return;\s*\r?\n\s*\/\/.+\r?\n\s*render\(\);/.test(LIBRARY_SOURCE) && /render\(\);\s*\r?\n}/.test(sidepanelJs));
 }
 
 (async () => {

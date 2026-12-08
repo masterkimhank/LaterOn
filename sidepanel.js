@@ -1745,17 +1745,6 @@ function readSlimCache() {
 }
 
 // 用户上传的封面增删后，把 COVERS_KEY 整体写回存储。
-async function saveCovers(next) {
-  try {
-    await chrome.storage.local.set({ [COVERS_KEY]: next });
-    covers = next;
-    return true;
-  } catch {
-    status.textContent = tr("operationFailed");
-    return false;
-  }
-}
-
 // 缩略图：卡片 DOM 是复用的，用户自己换/移除封面后要能同步刷新。
 function applyThumb(article, item) {
   const thumb = article.querySelector(".thumb");
@@ -1916,22 +1905,17 @@ async function editItem(item) {
   // 封面：data URL（用户上传）或 ""（移除）。没动过时等于旧值，不会写。
   // 本体（base64 大图）放进单独的 COVERS_KEY，收藏条目里只记一个 local://<id> 的指针，
   // 这样收藏列表始终是纯文字小数据，侧栏打开才不会被拖慢。
+  // 本体与指针由后台一次 set 提交：分两步写时第二步失败会留下孤儿大图或破图。
   const originalCover = resolveImage(item);
+  let coverRequest = null;
   if (typeof values.cover === "string" && values.cover !== originalCover) {
-    if (values.cover) {
-      if (!await saveCovers({ ...covers, [item.id]: values.cover })) return;
-      patch.image = `local://${item.id}`;
-    } else {
-      const nextCovers = { ...covers };
-      delete nextCovers[item.id];
-      if (!await saveCovers(nextCovers)) return;
-      patch.image = "";
-    }
+    patch.image = values.cover ? `local://${item.id}` : "";
+    coverRequest = { id: item.id, dataUrl: values.cover || "" };
     // 记一笔：这是用户自己定的封面，之后再收藏同一网址时别用自动抓取的把它盖掉。
     patch.imageEdited = true;
   }
   if (!Object.keys(patch).length) return;
-  await updateItem(item.id, patch);
+  await updateItem(item.id, patch, coverRequest);
   // 立刻重画一次：存储的变更广播不一定会回到自己这个页面，靠它会显得「改了没反应」。
   render();
 }
@@ -1975,9 +1959,11 @@ function safeTarget(url) {
   }
 }
 
-async function commitItemMutation(operation, ids, patch) {
+async function commitItemMutation(operation, ids, patch, cover = null) {
   try {
-    const response = await chrome.runtime.sendMessage({ type: "MUTATE_ITEMS", operation, ids: [...ids], patch });
+    const message = { type: "MUTATE_ITEMS", operation, ids: [...ids], patch };
+    if (cover) message.cover = cover;
+    const response = await chrome.runtime.sendMessage(message);
     if (!response?.ok || !Array.isArray(response.items)) throw new Error(response?.error || "Item write failed");
     // 回来的是索引；摘要 / 封面在详情表里，用内存里现成的补齐，再叠上这次改到的几条。
     items = ItemStore.hydrate(normalizeItems(response.items), { ...ItemStore.detailsOf(items), ...(response.details || {}) });
@@ -1991,8 +1977,8 @@ async function commitItemMutation(operation, ids, patch) {
   }
 }
 
-async function updateItem(id, patch) {
-  return !!(await commitItemMutation("update", [id], patch));
+async function updateItem(id, patch, cover = null) {
+  return !!(await commitItemMutation("update", [id], patch, cover));
 }
 
 async function deleteItem(id) {

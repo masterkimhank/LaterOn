@@ -415,17 +415,6 @@ async function migrateLegacyCovers(rawItems) {
 }
 
 // 用户上传的封面增删后，把 COVERS_KEY 整体写回存储。
-async function saveCovers(next) {
-  try {
-    await chrome.storage.local.set({ [COVERS_KEY]: next });
-    covers = next;
-    return true;
-  } catch {
-    showToast(tr("operationFailed"));
-    return false;
-  }
-}
-
 // 三档：未读 / 在读 / 已读（已完成）。点一下「标为已读」按钮 = 标记完成，再点取消；
 // 「在读」由点开文章自动进入——这样「点过但没读完」不再被算作已读。
 function nextStatus(status) {
@@ -2186,22 +2175,18 @@ async function editItem(item) {
   // 没动过时 values.cover 就等于传进去的旧值，不会触发无谓的写入。
   // 本体（base64 大图）放进单独的 COVERS_KEY，收藏条目里只记一个 local://<id> 的指针，
   // 这样收藏列表始终是纯文字小数据，页面打开才不会被拖慢。
+  // 本体与指针由后台在同一次 set 里提交（见 background.js mutateItems 的 cover 参数）：
+  // 分两次写，第二次失败就会留下孤儿大图或者指向空处的破图。
   const originalCover = resolveImage(item);
+  let coverRequest = null;
   if (typeof values.cover === "string" && values.cover !== originalCover) {
-    if (values.cover) {
-      if (!await saveCovers({ ...covers, [item.id]: values.cover })) return;
-      patch.image = `local://${item.id}`;
-    } else {
-      const nextCovers = { ...covers };
-      delete nextCovers[item.id];
-      if (!await saveCovers(nextCovers)) return;
-      patch.image = "";
-    }
+    patch.image = values.cover ? `local://${item.id}` : "";
+    coverRequest = { id: item.id, dataUrl: values.cover || "" };
     // 记一笔：这是用户自己定的封面，之后再收藏同一网址时别用自动抓取的把它盖掉。
     patch.imageEdited = true;
   }
   if (!Object.keys(patch).length) { showToast(tr("noChanges")); return; }
-  if (!await updateItem(item.id, patch)) return;
+  if (!await updateItem(item.id, patch, coverRequest)) return;
   // 立刻重画一次：存储的变更广播不一定会回到自己这个页面，靠它会显得「改了没反应」。
   render();
   showToast(tr("changesSaved"));
@@ -3011,9 +2996,11 @@ async function waitForSidePanelReady(windowId) {
   return false;
 }
 
-async function commitItemMutation(operation, ids, patch) {
+async function commitItemMutation(operation, ids, patch, cover = null) {
   try {
-    const response = await chrome.runtime.sendMessage({ type: "MUTATE_ITEMS", operation, ids: [...ids], patch });
+    const message = { type: "MUTATE_ITEMS", operation, ids: [...ids], patch };
+    if (cover) message.cover = cover;
+    const response = await chrome.runtime.sendMessage(message);
     if (!response?.ok || !Array.isArray(response.items)) throw new Error(response?.error || "Item write failed");
     // 回来的是索引（摘要 / 封面在详情表里，后台不回整表）。用内存里现成的补齐，
     // 再叠上这次真改到的那几条——否则刚改完封面会先画回旧图，等 onChanged 才纠正。
@@ -3028,8 +3015,8 @@ async function commitItemMutation(operation, ids, patch) {
   }
 }
 
-async function updateItem(id, patch) {
-  return !!(await commitItemMutation("update", [id], patch));
+async function updateItem(id, patch, cover = null) {
+  return !!(await commitItemMutation("update", [id], patch, cover));
 }
 
 // 卡片上点「所属项目」弹出的浮层：锚定在那个 <select> 按钮旁边。
