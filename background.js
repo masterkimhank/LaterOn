@@ -178,6 +178,12 @@ const PENDING_TTL_MS = 10 * 60 * 1000;
 function pendingKeyFor(windowId) {
   return `${PENDING_PREFIX}${Number.isInteger(windowId) ? windowId : "unknown"}`;
 }
+// 每一批标签页的身份牌。只要求「同一次会话里不重复」，不要求全局唯一：
+// 时间戳 + 随机尾在同一个窗口的几次触发之间足够区分（不用 crypto.randomUUID，
+// 单测的沙箱里不一定有它，而这里也不涉及安全）。
+function newBatchToken() {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
 // 上次用过的项目：下次弹窗时默认选中它。
 const LAST_PROJECT_KEY = "laterOnLastProjectId";
 
@@ -942,13 +948,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         // 窗口已经关掉时端口可能已断开，忽略即可。
       }
     };
-    confirmBatchSave(message.projectId || null, reply, sender?.tab?.windowId)
+    confirmBatchSave(message.projectId || null, reply, sender?.tab?.windowId, message.token || null)
       .then((result) => reply(result && result.ok === false ? result : { ok: true }))
       .catch((error) => reply({ ok: false, error: String(error?.message || error) }));
     return true;
   }
   if (message.type === "CANCEL_BATCH_SAVE") {
-    cancelPendingBatch(sender?.tab?.windowId)
+    cancelPendingBatch(sender?.tab?.windowId, message.token || null)
       .then(sendResponse)
       .catch((error) => sendResponse({ ok: false, error: error.message }));
     return true;
@@ -1663,10 +1669,15 @@ async function askFolderThenSave({ tabs, source = "shortcut", activeTab = null, 
   // 一批标签页只属于一个窗口：两个窗口先后触发时各写各的槽，谁也不覆盖谁。
   // 写入前顺手清掉过期批次（长期没人点的浮层不该一直占着 session）。
   const batchWindowId = activeTab?.windowId ?? targets[0]?.windowId ?? null;
+  // 同一个窗口里再按一次快捷键会把槽位换成新批次，而旧浮层还留在网页上。
+  // 每一批带一个令牌，确认 / 取消时带回来核对——否则在旧浮层上点「收藏」，
+  // 收藏的是新那一批标签页（还会进到旧浮层上选的项目里）。
+  const token = newBatchToken();
   await readPendingBatches();
   await chrome.storage.session.set({
     [pendingKeyFor(batchWindowId)]: {
       createdAt: Date.now(),
+      token,
       source,
       windowId: batchWindowId,
       notifyTabId: activeTab?.id ?? null,
@@ -1687,7 +1698,7 @@ async function askFolderThenSave({ tabs, source = "shortcut", activeTab = null, 
   // 选择项目只允许使用网页内浮层，不再创建任何独立窗口。
   // 首次注入可能正撞上页面跳转，短暂等一下再重试一次；共享 UI 会先移除旧宿主，
   // 因此即使第一次稍后恢复，页面上最终也只会保留一个浮层。
-  const pickerPayload = { tabs: targets, projectId: last.id, savedCount };
+  const pickerPayload = { tabs: targets, projectId: last.id, savedCount, token };
   let shown = await showPickerOverlay(activeTab, pickerPayload);
   if (!shown && activeTab?.id && isWebUrl(activeTab.url)) {
     await new Promise((resolve) => setTimeout(resolve, 180));
@@ -1986,6 +1997,8 @@ async function showPickerOverlay(tab, payload) {
     const pickerPayload = {
       theme: settings.theme || "light",
       language: settings.language === "en" ? "en" : "zh-CN",
+      // 令牌原样带进网页，确认 / 取消时跟随消息回来（见 askFolderThenSave）。
+      token: payload?.token || "",
       selected,
       savedCount: payload?.savedCount || 0,
       folders,
@@ -2134,8 +2147,16 @@ async function readPendingBatches() {
 // 从「这一批是谁的」角度挑出该处理的槽。
 //  · 没带窗口信息（旧调用 / 测试桩）：只有全场恰好一个批次才敢认领，绝不乱挑。
 //  · 带了窗口信息：只认自己那个槽；找不到就直接判无，不去碰别的窗口的批次。
+//  · 带了批次令牌：还要求槽里的令牌一致。同一窗口再按一次快捷键会把槽换成新批次，
+//    旧浮层若不带令牌核对，点「收藏」收的就是新那一批（还进到它上面选的项目里）。
 //  · 唯一的例外是旧版单键 PENDING_KEY（没有窗口归属），扩展重载后旧浮层还在时用来收尾。
-function pickPendingBatch(live, windowId) {
+function pickPendingBatch(live, windowId, token = null) {
+  // 带令牌：只认令牌相同的那一批。窗口信息拿不到时也用令牌认——令牌本身已经保证唯一，
+  // 这比「全场只有一个批次才敢认领」更精确，也不会把别的窗口的批次认成自己的。
+  if (token) {
+    return live.find((entry) => entry.batch?.token === token
+      && (windowId == null || entry.key === pendingKeyFor(windowId))) || null;
+  }
   if (windowId == null) return live.length === 1 ? live[0] : null;
   const exact = live.find((entry) => entry.key === pendingKeyFor(windowId));
   if (exact) return exact;
@@ -2145,9 +2166,17 @@ function pickPendingBatch(live, windowId) {
 
 // 取出「等待选择项目」的那一批标签页，并记录用户选的项目。
 // 返回 null 表示这个窗口没有待处理的批次（重复点击 / 已过期 / 点在了别的窗口）。
-async function claimPendingBatch(projectId, windowId = null) {
-  const picked = pickPendingBatch(await readPendingBatches(), windowId);
-  if (!picked) return null;
+// 返回 { stale: true } 表示：这个槽里已经换成更新的一批了，这次点击属于被顶掉的旧浮层。
+async function claimPendingBatch(projectId, windowId = null, token = null) {
+  const live = await readPendingBatches();
+  const picked = pickPendingBatch(live, windowId, token);
+  if (!picked) {
+    // 带令牌却挑不到自己的槽：同窗口的槽已经被新批次换了。绝不能顺手把新批次吃掉，
+    // 也不能把「没有批次」当成同一种错——用户需要知道该去最新的那个浮层里确认。
+    const superseded = !!token && windowId != null
+      && live.some((entry) => entry.key === pendingKeyFor(windowId) && entry.batch?.token !== token);
+    return superseded ? { stale: true } : null;
+  }
   const pending = picked.batch;
   // 只删自己这一槽：其它窗口挂着的浮层不受影响，还能照常点确认。
   await chrome.storage.session.remove(picked.key);
@@ -2168,8 +2197,8 @@ async function claimPendingBatch(projectId, windowId = null) {
   };
 }
 
-async function cancelPendingBatch(windowId = null) {
-  const picked = pickPendingBatch(await readPendingBatches(), windowId);
+async function cancelPendingBatch(windowId = null, token = null) {
+  const picked = pickPendingBatch(await readPendingBatches(), windowId, token);
   const had = !!picked;
   if (picked) await chrome.storage.session.remove(picked.key);
   if (had) await recordDiag({ lastStage: "已取消（没有添加任何页面）", lastResultAt: Date.now() });
@@ -2177,8 +2206,16 @@ async function cancelPendingBatch(windowId = null) {
 }
 
 // 确认收藏：先回执（好让选项目的小窗口立刻关闭），再在后台继续一篇一篇地收藏。
-async function confirmBatchSave(projectId, onAccepted, windowId = null) {
-  const claimed = await claimPendingBatch(projectId, windowId);
+async function confirmBatchSave(projectId, onAccepted, windowId = null, token = null) {
+  const claimed = await claimPendingBatch(projectId, windowId, token);
+  if (claimed?.stale) {
+    return {
+      ok: false,
+      error: (await usesEnglish())
+        ? "This window opened a newer picker — confirm in that one instead"
+        : "这个窗口又开了一次选择框，这一批已被替换；请到最新的那个选择框里确认"
+    };
+  }
   if (!claimed) return { ok: false, error: (await usesEnglish()) ? "This batch has already been processed" : "这一批标签页已经处理过了" };
   if (typeof onAccepted === "function") onAccepted({ ok: true, tabCount: claimed.tabs.length });
   return runBatchSave(claimed);

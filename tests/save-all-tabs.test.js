@@ -189,7 +189,9 @@ const chrome = {
 // 模拟「网页里的浮层给后台发消息」：走真正的 onMessage 通道，拿到 sendResponse 的结果。
 function sendFromPage(message) {
   return new Promise((resolve) => {
-    const kept = bus.listener(message, { tab: { id: 1 } }, resolve);
+    // 真实环境里网页浮层发来的消息一定带 sender.tab.windowId（后台靠它分窗口认批次），
+    // 桩里也要带上，否则「同一窗口连开两次浮层」这条路径根本走不到。
+    const kept = bus.listener(message, { tab: { id: 1, windowId: 1 } }, resolve);
     if (!kept) resolve(undefined);
   });
 }
@@ -428,6 +430,39 @@ const check = (label, ok, extra = "") => {
   check("批量捞回算进新增数", batchResult.added === 1 && batchResult.duplicated === 0, JSON.stringify(batchResult));
   const batchTexts = pills.slice(pillsBefore8).flatMap((p) => (p.items || []).map((msg) => String(msg.text || "")));
   check("批量捞回给的是「已从回收站恢复」而不是「已添加过」", batchTexts.some((t) => t.startsWith("已从回收站恢复")), batchTexts.join(" | "));
+
+  // ── 第 9 步：同一窗口连开两次浮层，旧浮层不能认领新批次 ──────────
+  // 事故形态：标签 A 按 Alt+Shift+1 弹出浮层（不关），切到同窗口的标签 B 再按一次，
+  // 后台的槽被换成 B 那一批；回到 A 点「收藏」，收进去的却是 B 的标签页，
+  // 还会进到 A 上选的那个项目里。取消同理，会把 B 的批次删掉。
+  console.log("\n── 第 9 步：同窗口旧浮层不能认领新批次 ──");
+  store.laterOnItems = [];
+  store.laterOnProjects = [{ id: FOLDER_ID, name: "工作", createdAt: 1 }];
+  store.laterOnSettings = {};
+  await sandbox.saveAllTabsInWindow("shortcut");
+  const firstToken = overlays.at(-1)?.payload?.token;
+  await sandbox.saveAllTabsInWindow("shortcut");
+  const secondToken = overlays.at(-1)?.payload?.token;
+
+  check("每一批浮层都带上了令牌",
+    typeof firstToken === "string" && firstToken.length > 0 && typeof secondToken === "string" && secondToken.length > 0,
+    `${firstToken} / ${secondToken}`);
+  check("两批的令牌不同", firstToken !== secondToken, `${firstToken} / ${secondToken}`);
+  check("槽位已经被新批次占用", session[PENDING_KEY]?.token === secondToken, String(session[PENDING_KEY]?.token));
+
+  const staleConfirm = await sendFromPage({ type: "CONFIRM_BATCH_SAVE", projectId: FOLDER_ID, token: firstToken });
+  check("旧浮层确认被拒绝", staleConfirm?.ok === false, JSON.stringify(staleConfirm));
+  check("拒绝理由说明「已被替换」", /替换/.test(staleConfirm?.error || ""), staleConfirm?.error);
+  check("新批次没有被旧浮层吃掉", session[PENDING_KEY]?.token === secondToken, String(session[PENDING_KEY]?.token));
+  check("也不会因此收藏任何东西", store.laterOnItems.length === 0, `${store.laterOnItems.length} 条`);
+
+  const staleCancel = await sendFromPage({ type: "CANCEL_BATCH_SAVE", token: firstToken });
+  check("旧浮层取消不会取消新批次",
+    staleCancel?.cancelled === false && session[PENDING_KEY]?.token === secondToken, JSON.stringify(staleCancel));
+
+  const goodCancel = await sendFromPage({ type: "CANCEL_BATCH_SAVE", token: secondToken });
+  check("新浮层自己的取消照常生效",
+    goodCancel?.cancelled === true && session[PENDING_KEY] === undefined, JSON.stringify(goodCancel));
 
   console.log(failures === 0 ? "\n全部检查通过 🎉" : `\n有 ${failures} 项失败`);
   if (failures) process.exitCode = 1;

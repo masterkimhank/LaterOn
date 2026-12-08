@@ -20,6 +20,9 @@ function showFolderPickerOverlay(payload) {
   }
 
   const data = payload || {};
+  // 这批标签页的令牌：同一个窗口再触发一次会把后台的槽换成新批次，
+  // 确认/取消时带上它，后台就能认出「你是被顶掉的旧浮层」，不会拿错批次。
+  const token = typeof data.token === "string" ? data.token : "";
 
   // 主题：跟着扩展设置走；设置为「跟随系统」时看系统偏好。
   const theme = data.theme || "light";
@@ -51,10 +54,10 @@ function showFolderPickerOverlay(payload) {
     // 但 chrome.runtime 已经失效，safeRuntimeMessage 只会给出 null。若照旧关掉浮层，
     // 用户会以为「这一批已经收藏好了」，实际一篇都没保存。返回 ok:false 留在原地报错。
     onPick: async (projectId) => {
-      const response = await safeRuntimeMessage({ type: "CONFIRM_BATCH_SAVE", projectId });
+      const response = await safeRuntimeMessage({ type: "CONFIRM_BATCH_SAVE", projectId, token });
       return response || { ok: false };
     },
-    onCancel: () => safeRuntimeMessage({ type: "CANCEL_BATCH_SAVE" })
+    onCancel: () => safeRuntimeMessage({ type: "CANCEL_BATCH_SAVE", token })
   });
 }
 
