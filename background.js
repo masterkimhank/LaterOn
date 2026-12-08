@@ -251,9 +251,11 @@ resetActionAppearance().catch(() => {});
 // 这里把进度广播给所有扩展页面（收藏库画顶部进度条、侧栏画一行状态），
 // 工作期间再把工具栏图标右下角点上一颗绿点：切到别的标签页也看得出「它还在跑」。
 //
-// 一次收藏批次对应一个自增的 runId。页面只认 id 最大的那一次：
-// 两次收藏前后脚结束时，旧的那次收尾不会把新的进度条关掉。
-let saveProgressSeq = 0;
+// 页面只认 id 最大的那一次：两次收藏前后脚结束时，旧的那次收尾不会把新的进度条关掉。
+// 起点必须是「时间戳量级」，不能是 0：service worker 随时会被浏览器回收，
+// 重启后计数器若从 1 重新数，而页面还记着上一次的 3，新的这一批就会被当成
+// 「迟到的旧批次」整批丢掉——进度条不出现，收尾的结果 toast 也不弹。
+let saveProgressSeq = Date.now();
 let saveProgressState = null;
 
 function broadcastSaveProgress(progress) {

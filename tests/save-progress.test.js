@@ -162,6 +162,9 @@ async function partBackground() {
   // —— 跑着的时候来问：能接上 ——
   progressMessages.length = 0;
   const runningId = await ctx.beginSaveProgress(3, "批量");
+  // 页面侧拿 id 做「谁最新」的单调比较，所以批次号必须跨 service worker 重启也单调：
+  // 从 0 开始数的话，SW 被回收重启后新批次又是 1，页面记着 3，会把它整批当旧消息丢掉。
+  check("批次号是时间戳量级（SW 重启后不会退回 1）", runningId > 1e12, String(runningId));
   reply = null;
   messageListener({ type: "GET_SAVE_PROGRESS" }, {}, (value) => { reply = value; });
   check("工作中查进度能拿到当前这一批", reply?.progress?.total === 3 && reply.progress.id === runningId);
@@ -356,6 +359,22 @@ async function partSidepanel() {
   emit({ type: "SAVE_PROGRESS", progress: { id: 2, total: 1, done: 0, phase: "save", startedAt: Date.now() } });
   await tick(10);
   check("旧批次的迟到消息被忽略", text.textContent.includes("添加失败"), text.textContent);
+
+  console.log("· SW 重启后：批次号从时间戳量级重新开始");
+  // 页面此刻记着 3。后台被浏览器回收重启后，新批次号必须比它大——否则这一批的
+  // 每一条进度（含收尾）都会撞上「更早批次」的判断被丢掉，进度条和 toast 都不出现。
+  const restartedId = Date.now();
+  emit({ type: "SAVE_PROGRESS", progress: { id: restartedId, total: 1, done: 0, phase: "save", startedAt: Date.now() } });
+  await tick(20);
+  check("重启后的新批次照常显示（没被当成旧批次）",
+    row.hidden === false && text.textContent.includes("正在保存"), text.textContent);
+  // 收个尾：进度条里的秒表是 setInterval，停不下来进程就不会退出（也是这个测试的意义之一）。
+  emit({ type: "SAVE_PROGRESS", progress: { id: restartedId, total: 1, done: 1, phase: "done", result: { ok: true, added: 1 }, startedAt: Date.now() } });
+  await tick(20);
+  check("重启后的这一批也能正常收尾", row.classList.contains("is-done") && text.textContent.includes("已添加 1 篇"),
+    text.textContent);
+  await tick(2900);
+  check("收尾后 2.6 秒照常自己收起", row.hidden === true, String(row.hidden));
   check("侧栏没有脚本报错", page.errors.length === 0, page.errors.join(" | "));
 }
 
