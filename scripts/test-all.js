@@ -55,7 +55,7 @@ const runOne = (file) =>
       const mark = result.code === 0 ? "✅" : "❌";
       console.log(`${mark} ${file}  ${result.ms}ms`);
       if (result.code !== 0) {
-        console.log(result.output.trimEnd().split("\n").slice(-15).map((l) => `   | ${l}`).join("\n"));
+        console.log(result.output.trimEnd().split("\n").slice(-40).map((l) => `   | ${l}`).join("\n")); // 40 行：失败断言可能在更早的小节，15 行会把 ❌ 行截掉
       }
     }
   };

@@ -1545,6 +1545,41 @@ YouTube 视频 ID），对「同一篇内容挂着两个结构上完全不同的
 
 ---
 
+## 未发布 — 安全 / i18n / 乐观提交 / 断言质量四维审计（2026-12-10）
+
+前四轮已覆盖并发、软删除过滤、hidden、令牌、写队列等；这一轮换新维度，两路只读审计
++ 逐条回源核实。基线 90/90。结论：XSS / manifest / 泄漏增长 / lastError 四块**确认无问题**
+（textContent + safeTarget 全覆盖；WAR / host_permissions / commands / 打包白名单逐一对上；
+闹钟先 get 再 create、批次槽带 TTL、诊断键整条覆盖写；sendMessage 全有 catch）。
+确认成立并修复 10 项，四个提交：
+
+- **①②③ 乐观提交三连（`54030bd`）**：侧栏拖拽排序先报「已保存」再落盘、项目改名先画
+  再存、库页拖拽 set 失败卡让位状态。三处统一 try/catch + 内存回滚 + 「操作失败」。
+  测试：card-order ⑧c（回滚/不切自定义/报错）+ ⑧d（含引号 id 拖完全程）、
+  sidepanel-card-order 写失败场景、新增 project-rename（blur 触发——直接 await 会让旧实现
+  的 rejection 砸到测试头上变「崩溃红」，反而掩盖静默失败）。
+- **④⑤ 选择器转义 + 摘要归一（同上）**：applyReorderPreview / clearReorderPreview 拼
+  selector 没用同文件的 cssEscape（id 可经备份导入注入 `"`）；侧栏两处摘要渲染漏
+  IS_EMPTY_SUMMARY → tr("noDescription")，en 用户看到中文「暂无摘要」。新增
+  summary-placeholder 测试。
+- **⑥⑦ 阶段键 + catch（`d766ea2`）**：自检 lastStage 的 14 处硬编码中文改 STAGE 常量表
+  （10 个 stage.* 键，双语入 i18n），settings 显示侧前缀映射、旧数据原样回显；4 处把
+  「完成/失败」当终端信号的等待逻辑同步更新（新旧键都认）。6 处 fire-and-forget set 补
+  `.catch(() => {})`。background 预算 140000 → 146000。新增 diag-stage-keys 测试。
+- **⑧⑨⑩ 断言质量（`c43a3b6`）**：pfo 慢存储负向断言加**正向对照**（同数据正常缓存 →
+  快照必须写得出来，否则负向断言分不清「被拦住」和「没在跑」）；title-snapshot 加前置
+  存在断言（双 undefined 恒真）；4 处固定 tick 改条件等待（两处 search 等「连续两拍不变」、
+  three-state 等首屏、save-progress 轮询 hidden）。
+
+**流程事故与教训（`fd7b15d`）**：② 的反证把 commitRename 还原成旧写法验证报红之后
+**忘了恢复**，随后被 ④⑤ 的改动一并提交进 ①-⑤；tests/project-rename.test.js 早就写好、
+全量一跑就红（`Error: quota` 未处理）才暴露，补了独立提交。教训写进记忆：
+**反证结束必须 `git diff` 核对「恰好只还原了反证」再继续**，不能只看测试绿。
+
+验证：反证 6 次（三处裸 await → 红；cssEscape 去掉 → `SyntaxError: Invalid selector`；
+归一还原 → 实际显示「暂无摘要」；settings+theme 还原 → 4 红；saveSlimCache 断管线 →
+旧负向断言仍绿、**新正向对照红**——正是对照的价值）。全量 93 文件、e2e 见下。
+
 ## 待办（已提出、尚未实施）
 
 暂无。
