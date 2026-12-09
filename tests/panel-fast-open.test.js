@@ -433,6 +433,13 @@ function boot({ store, pendingGet = false, cache = null, bootStartOffsetMs = 0, 
   check("秒开快照最多只存 12 条（一屏预览，不复制整座数据库）",
     previewCache.length <= 12, `${previewCache.length} 条`);
 
+  // 正向对照：同样的数据、不慢的缓存，快照必须写得出来。没有这一步，
+  // 下面的「没写 s-1」是恒真的——它分不清「被规则拦住」和「管线压根没跑」。
+  const envControl = boot({ store: segStore, cache: [makeItem({ id: "cached" })] });
+  await checkEventually("对照：缓存正常时快照写得出来（管线确实在跑）",
+    () => (envControl.window.localStorage.getItem("laterOnPanelCache") || "").includes("s-1"),
+    () => (envControl.window.localStorage.getItem("laterOnPanelCache") || "").slice(0, 60));
+
   // 本机 localStorage 本身慢 → 记下来，并且后续不再反复读写它。
   const envSlowLs = boot({ store: segStore, cache: [makeItem({ id: "cached" })], slowCacheMs: 500 });
   await waitUntil(() => envSlowLs.store.laterOnPanelDiag?.localStorageSlow === true);

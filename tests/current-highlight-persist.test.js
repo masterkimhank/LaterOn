@@ -125,7 +125,18 @@ async function search(word) {
   const input = document.querySelector("#searchInput");
   input.value = word;
   input.dispatchEvent(new window.Event("input", { bubbles: true }));
-  await tick(220);
+  // 防抖 120ms 后才筛选；等卡片集合连续两拍不变，不赌 220ms。
+  const snapshot = () =>
+    [...document.querySelectorAll("#cardGrid .card")].map((card) => card.dataset.id).join(",")
+    + "|" + currentCards().join(",");
+  await tick(150);
+  let prev = snapshot();
+  for (let i = 0; i < 30; i += 1) {
+    await tick(40);
+    const next = snapshot();
+    if (next === prev) break;
+    prev = next;
+  }
 }
 
 (async () => {

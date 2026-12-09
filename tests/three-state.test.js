@@ -102,7 +102,13 @@ window.eval(fs.readFileSync(`${ROOT}/i18n.js`, "utf8"));
 window.eval(librarySource);
 
 (async () => {
-  await tick(40);
+  // init 是多段 await 链 + rAF 分批渲染，等首屏真的出来再断言，不赌 40ms。
+  const waitFor = async (cond, ms = 8000) => {
+    const deadline = Date.now() + ms;
+    while (Date.now() < deadline) { if (cond()) return true; await tick(20); }
+    return false;
+  };
+  await waitFor(() => !!document.querySelector(".nav-item.active") && ids().length > 0);
 
   check("首次打开默认高亮「未读」", document.querySelector(".nav-item.active")?.dataset.filter === "unread");
   check("首次只显示未读与在读", ids().sort().join() === "a,b", `可见 ${ids()}`);

@@ -346,7 +346,9 @@ async function partSidepanel() {
   check("收尾显示结果", text.textContent.includes("已添加 2 篇"), text.textContent);
   check("转圈换成实心点（is-done）", row.classList.contains("is-done"));
   check("秒表清空", time.textContent === "");
-  await tick(2900);
+  // 收起定时器是 2600ms；轮询它真的 hidden，不给「机器慢一点」留假红空间。
+  const hideDeadline = Date.now() + 6000;
+  while (!row.hidden && Date.now() < hideDeadline) await tick(50);
   check("2.6 秒后自己收起（不占着地方）", row.hidden === true);
 
   console.log("· 失败与迟到消息");

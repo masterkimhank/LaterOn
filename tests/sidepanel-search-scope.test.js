@@ -116,10 +116,22 @@ const projectButton = (id) => [...document.querySelectorAll("#projectFilters .pr
   .find((button) => button.querySelector(".project-name")?.textContent === id);
 
 // 输入搜索词：走真实路径（input 事件 + 120ms 防抖）。
+// 防抖之后结果才变——等「结果连续两拍不再变化」，不赌固定毫秒够不够
+//（并发跑时 180ms 会偶发拿到旧列表，假红）。
 async function search(word) {
   searchInput().value = word;
   searchInput().dispatchEvent(new window.Event("input", { bubbles: true }));
-  await tick(180);
+  const snapshot = () =>
+    [...document.querySelectorAll("#items .item")].map((el) => el.dataset.id).join(",")
+    + "|" + (document.querySelector("#emptyState")?.textContent || "");
+  await tick(150);
+  let prev = snapshot();
+  for (let i = 0; i < 30; i += 1) {
+    await tick(40);
+    const next = snapshot();
+    if (next === prev) break;
+    prev = next;
+  }
 }
 async function scopeTo(scope) {
   click(scopeButton(scope));

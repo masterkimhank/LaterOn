@@ -159,6 +159,9 @@ const saved = (url) => store.laterOnItems.find((entry) => entry.url === url);
   check("收藏标题仍是浏览器里那一条（没被「视频去哪了呢」顶掉）",
     biliItem?.title === "【原创】这就是当时看的那个视频_哔哩哔哩_bilibili", biliItem?.title);
   check("失效页文案没有混进标题", !/视频去哪了/.test(biliItem?.title || ""), biliItem?.title);
+  // 前置：biliItem 不存在时下面两条 `?.` === `?.` 都是 undefined 恒真——
+  // 这条会先红，别让收藏链路整个断掉时后面还「绿着」。
+  check("（前置）失效页那条已入库", !!biliItem);
   check("「收藏时看到的标题」也记下了同一条", biliItem?.titleAtSave === biliItem?.title, biliItem?.titleAtSave);
 
   // ── ② 对照组：真需要兜底时照旧兜底 ────────────────────────────
