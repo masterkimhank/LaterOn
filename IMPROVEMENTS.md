@@ -41,6 +41,40 @@
 | — | 2026-12-06 | 修 bug | 二轮审计 15 项 + 连带 1 项：批量永久删除可误触、同步时钟用导出时间、浮层监听泄漏、导入/清空绕过写队列等 | `library.css` `library.js` `settings.css` `settings.js` `sidepanel.js` `picker-ui.js` `content-translation.js` `webdav-sync*.js` `background.js` `backup-import.js`（新） | `picker-reopen.test.js`、`backup-import.test.js`、`ui-settings-sync.test.js`（新）；8 个既有测试追加 |
 | 1.77.0 | 2026-12-03 | 发版 | 回收站 + 上述 14 处缺陷修复合成一版 | `manifest.json` `CHANGELOG.md` `IMPROVEMENTS.md` | 单测 87/87、e2e 6/6 |
 | — | 2026-12-09 | 修 bug | 三轮审计 5 项：浮层确认失败静默关闭、同窗口旧浮层收错批次、进度条批次号跨 SW 重启失效、删项目拿旧快照整表写回、换封面分两次写 | `picker-ui.js` `content-folder-picker.js` `background.js` `library.js` `sidepanel.js` | `picker-reopen.test.js` / `save-all-tabs.test.js` / `save-progress.test.js` / `project-delete.test.js` 追加；`cover-save-failure.test.js` 重写；新增 `tests/helpers/project-delete.js` |
+| — | 2026-12-10 | 新功能 | 收藏批次：等待整理按批分组，存量可「从已打开的窗口识别」归批 | `background.js` `library.js` `library.css` `i18n.js` `webdav-sync-core.js` | `batch-group.test.js`（17 项）、`batch-identify.test.js`（13 项）；`card-order.test.js` / `save-all-tabs.test.js` / `save-single-page.test.js` / `webdav-sync-core.test.js` 追加 |
+
+---
+
+## 未发布 — 收藏批次：等待整理按批分组（2026-12-10）
+
+### 为什么改
+
+「等待整理」只按「有没有归项目」筛，所有未归类条目混成一列：用户经常一次收藏整窗十几篇，回头整理时认不出「哪几篇是当时一起收进来的」。讨论过「记录 windowId」的思路，被否掉——`windowId` 是易失标识，窗口一关就作废，重开必变，Chrome 没有持久窗口身份 API。结论是把身份锚点从窗口挪到**批次**上：一次收藏动作（单篇也算）落库时给触碰到的每条收藏打同一个 `batchId`，批次持久存在条目里，窗口关了、浏览器重启了都认得出。
+
+### 改了什么
+
+- **`background.js`**：新增 `newBatchId()`（`b-<毫秒时间戳>-<随机尾>`，时间戳编在号里供组头显示「什么时候收的」，不新增存储键）。`saveItem`（单篇）与 `runBatchSave`（批量）两条落库路径都打批：批量在循环外生成一次、循环内共用；**重复命中的条目（含捞回回收站的）也归进本次批次**——用户重新收藏一次，这条就该跟这批站在一起。重复分支原来「没变化就不落盘」，现在归批本身是变化，改为恒写。
+- **`library.js`**：等待整理视图按批插组头。组头是 grid 子元素但不占卡片序号——`renderCards` 的增量对齐原来按 `grid.children[index]` 找位置，组头一插就会错位，改为 `cardNodeAt(index)` 跳过 `.batch-head` 计数；`loadMoreCards` 的续页起点同样改为按卡片数算。组头在 `renderCards` 铺完最后一批后全量重建（`batchHeadersDirty` 标记，`renderCardsView` 与 `loadMoreCards` 各置一次）；只在纯「等待整理」视图分组（`!query && activeProject === "unfiled"`），搜索结果（含收窄到等待整理的搜索）不插。无 `batchId` 的存量归「更早收藏」一组，组头带「从已打开的窗口识别」按钮。
+- **识别**：`chrome.tabs.query({})` 取所有窗口标签网址 → `split("#")[0]` 归一后与存量条目比对 → 命中的打同一个新批次号。写法遵守「乐观提交要有退路」：在 `ItemStore.load` 读回的副本上改，`set` 成功才合并进内存 `items`，失败只提示「操作失败」、重画即回退；全不命中不写存储。
+- **`webdav-sync-core.js`**：`validValue()` 补 `batchId` 类型校验（缺省或字符串）——坏值（数字/对象）判成脏数据拒收，不让它带病扩散到所有设备。
+- **`i18n.js`**：`batchHeader` / `batchDate` / `batchLegacy` / `batchIdentify` / `batchIdentifyDone` / `batchIdentifyNone` 六键 zh + en；`library.js` 的测试兜底字典同步补齐。
+- **`library.css`**：`.batch-head` 横跨整行（`grid-column: 1 / -1`）+ 标签与按钮样式；`.batch-identify` 的 `:focus-visible` 沿用全站 outline 约定。
+
+### 设计取舍
+
+- **同批被打散不强行聚拢**：组头按「该批在当前排序里的第一次出现」插，计数取全批（等待整理里该 `batchId` 的全部条目）。用户拖走其中一篇后批次会断成两段，第二段不重复组头——保持排序与拖拽语义不变，比「按批重排」安全得多。
+- **识别扫全部窗口**而不是只扫库页所在窗口：用户不一定把库页开在来源窗口里；扫全窗口命中的都归一批，与「存量都来自同一个窗口」的实际场景一致。
+- **识别是显式动作**，不做启动自动匹配：自动匹配在「窗口标签恰好相似」时会误判，宁可让用户点一下。
+
+### 踩坑
+
+- **boot 后首屏等待又踩了固定毫秒**：第一版 `tick(80)` 等组头，偶发 0 个——组头在 `renderCards` 最后一批才插，而 boot 有多条渲染链。改成 `waitUntil(() => 组头 === 3)`，和 `panel-fast-open` 教训同一出处。
+- **库页普通打开恒落「全部项目」**（`init()` 里 `activeProject` 只有 `?from=sidepanel` 才读存储），测试想进等待整理必须像真人一样点 `.project-nav[data-project="unfiled"]`，预置 `laterOnActiveProject` 没用。
+- **`card-order.test.js` 拖拽断言硬编码 `grid.children.length === 5`**，等待整理场景多了「更早收藏」组头就红。改成 `=== 5 + 组头数` 精确接纳：组头是合法子元素，这个断言将来还拦得住真正的异常插入。
+
+### 验证
+
+单测 95 个文件 95/95（61 秒）：新增 `batch-group.test.js`（分组渲染 17 项）、`batch-identify.test.js`（识别 13 项）；`save-all-tabs` 追加「11 篇同批同号 + 重复条目归本批」、`save-single-page` 追加「重复收藏归批」、`webdav-sync-core` 追加 4 条 `batchId` 校验。e2e 6/6（110 秒，真 Chromium 装真扩展）。反证三处全部精确红：①批次号挪到每篇生成 → 「同批同号」红；②去掉 `!query` → 「搜索无组头」红；③识别不落批 → 「归入新批次」红；恢复后 `git diff` 核对恰好只剩本次功能改动。
 
 ---
 

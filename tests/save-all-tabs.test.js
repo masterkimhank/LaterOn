@@ -298,6 +298,11 @@ const check = (label, ok, extra = "") => {
   const summaryPill = pills[13]?.items?.[0]?.text || "";
   check("总结里既说新增、也说有几篇搬了家", summaryPill.includes("新增 11 篇") && summaryPill.includes("1 篇已添加网页移入「工作」"), summaryPill);
   check("收藏库新增 11 条、按标签页顺序排列", addedItems.length === 11 && items[0].title === "文章一", `最上面是「${items[0].title}」`);
+  // 同一次一键收藏的条目共用一个批次号（batchId），等待整理里才能按批分组。
+  const batchIds = new Set(addedItems.map((i) => i.batchId));
+  check("11 篇新收藏共用同一个批次号", batchIds.size === 1 && /^b-\d+-/.test(addedItems[0].batchId), [...batchIds].join(","));
+  check("重复命中的老条目也归进本批", store.laterOnItems.find((i) => i.id === "old-1").batchId === addedItems[0].batchId,
+    String(store.laterOnItems.find((i) => i.id === "old-1").batchId));
   check("卡死的页面降级为新收藏（没有丢）", items.some((i) => i.title === "卡死页面"));
   check("未抓全的 3 篇被标记", result.degraded === 3, `degraded=${result.degraded}`);
   check("诊断记录为「完成」（stage.done 稳定键）", diag.lastStage === "stage.done", JSON.stringify({ stage: diag.lastStage, added: diag.lastAdded, dup: diag.lastDuplicated }));

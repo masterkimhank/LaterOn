@@ -237,6 +237,8 @@ const check = (label, ok, extra = "") => {
   const moved = store.laterOnItems.find((i) => i.url === DUP_URL);
   check("没有新增重复的一条", store.laterOnItems.filter((i) => i.url === DUP_URL).length === 1, `${store.laterOnItems.filter((i) => i.url === DUP_URL).length} 条`);
   check("被搬进了所选项目", moved?.projectId === FOLDER_ID, `projectId=${moved?.projectId}`);
+  // 这一次收藏动作（含重复命中）也会把条目归进新批次：等待整理里跟这批站在一起。
+  check("重复收藏也归进本次批次", typeof moved?.batchId === "string" && /^b-\d+-/.test(moved.batchId), String(moved?.batchId));
   // 老数据（没有 titleAtSave 的那些）在重复收藏时顺手补上，不用等用户手动迁移。
   check("老收藏缺「添加时的原标题」时，重复收藏会补上",
     moved?.titleAtSave === "早就收藏过的一篇", JSON.stringify(moved?.titleAtSave));

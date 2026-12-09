@@ -281,8 +281,13 @@ async function dragCard({ window, grid, tick }, fromId, index) {
 
     // 根因回归：拖动过程中绝不能再动 DOM。动一次，判定坐标就变一次 → 疯狂跳动。
     check("拖动开始后 DOM 一个都没动", orderOnScreen(app.grid).join("") === domBefore, orderOnScreen(app.grid).join(""));
-    // 唯一允许新增的是「老家虚线框」浮层（绝对定位，不占格子，不影响判定）。
-    check("网格里只多出一个老家虚线框", app.grid.children.length === 5 && !!app.grid.querySelector(".drag-home-frame"), String(app.grid.children.length));
+    // 唯一允许新增的是「老家虚线框」浮层（绝对定位，不占格子，不影响判定）；
+    // 等待整理视图里的批次组头也是合法子元素（这批测试卡片没有 batchId，
+    // 会以「更早收藏」组头的形式出现），计数时把它单独算。
+    const batchHeads = app.grid.querySelectorAll(".batch-head").length;
+    check("网格里只多出老家虚线框（批次组头单独算）",
+      app.grid.children.length === 5 + batchHeads && !!app.grid.querySelector(".drag-home-frame"),
+      String(app.grid.children.length));
     const srcRect = source.getBoundingClientRect();
     const homeFrame = app.grid.querySelector(".drag-home-frame");
     check("虚线框钉在被拖卡片原来的格子上",

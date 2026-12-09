@@ -1558,6 +1558,13 @@ function countAlreadySaved(items, tabs) {
   return hit.size;
 }
 
+// 一次收藏动作（单篇收藏、一键收藏整窗）共用一个批次号：同批条目在「等待整理」
+// 里能按批分组。时间戳编在号里，组头据此显示「什么时候收的」；
+// 窗口关了、浏览器重启了都认得出——身份在批次上，不在易失的 windowId 上。
+function newBatchId() {
+  return `b-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
+}
+
 async function saveItem(item, options = {}) {
   const saved = await queueItemWrite(async () => {
     // 一次读回索引与详情表。判重复只用索引，但重复时要看「摘要/封面缺不缺」，
@@ -1565,6 +1572,7 @@ async function saveItem(item, options = {}) {
     const loaded = await ItemStore.load(chrome.storage.local);
     const items = loaded.items;
     const index = findSameArticleIndex(items, item);
+    const batchId = newBatchId();
 
     // 已存在同一篇：视为重复收藏——不新建、不挪动顺序；
     // 但会把「缺的 / 明显过期的」信息补上（YouTube 一律刷新，见 mergeDuplicateMetadata）。
@@ -1578,9 +1586,10 @@ async function saveItem(item, options = {}) {
       // 之后界面上就能同时给出「收藏时看到的」和「网站现在给的」两版标题。
       const remembered = existing.title !== beforeTitle ? rememberTitleBeforeReplace(existing, beforeTitle) : false;
       const backfilled = backfillTitleAtSave(existing, item);
-      if (restored || refreshed || remembered || backfilled) {
-        await chrome.storage.local.set(ItemStore.writePatch(items, loaded.details));
-      }
+      // 这次触碰也把条目归进本批：哪怕它三天前就收过，这次收藏动作
+      // 也该在「等待整理」里跟这批站在一起，而不是散在旧批次里。
+      existing.batchId = batchId;
+      await chrome.storage.local.set(ItemStore.writePatch(items, loaded.details));
       return { ok: true, item: existing, updated: true, duplicated: true, refreshed, restored };
     }
 
@@ -1600,6 +1609,7 @@ async function saveItem(item, options = {}) {
       projectId: null,
       url: item.url,
       savedAt: Date.now(),
+      batchId,
       status: "unread"
     };
     items.unshift(normalized);
@@ -1800,6 +1810,8 @@ async function runBatchSave({ tabs, source = "shortcut", notifyTabId = null, pro
 
     // 用上一条新增记录定位插入处，保持标签顺序，同时保留期间的新收藏。
     const base = Date.now();
+    // 整批共用一个批次号：循环外生成，新建与重复命中的条目都归进这一批。
+    const batchId = newBatchId();
     let previousAddedId = null;
     let added = 0;
     let duplicated = 0;
@@ -1854,10 +1866,9 @@ async function runBatchSave({ tabs, source = "shortcut", notifyTabId = null, pro
           const target = projectId || null;
           const moved = (existing.projectId || null) !== target;
           if (moved) existing.projectId = target;
-          // 捞回本身就改了 deletedAt，必须落盘；否则下一条/别的视图看到的还是回收站条目。
-          if (restored || refreshed || remembered || backfilled || moved) {
-            await chrome.storage.local.set(ItemStore.writePatch(items, loaded.details));
-          }
+          existing.batchId = batchId;
+          // 捞回、归批本身就改了数据，必须落盘；否则下一条/别的视图看到的还是旧样子。
+          await chrome.storage.local.set(ItemStore.writePatch(items, loaded.details));
           return { record: existing, duplicated: true, refreshed, moved, restored };
         }
         const record = {
@@ -1874,6 +1885,7 @@ async function runBatchSave({ tabs, source = "shortcut", notifyTabId = null, pro
           projectId,
           url: meta.url,
           savedAt: base - i,
+          batchId,
           status: "unread"
         };
         const previousIndex = previousAddedId ? items.findIndex((entry) => entry.id === previousAddedId) : -1;

@@ -169,6 +169,16 @@ check("拒绝不存在的状态值",
   throws(() => Core.validate(Core.change(Core.empty(), data(), data({ laterOnItems: [item("v2", { status: "archived" })] }), devA, 1)), "syncInvalidData"));
 check("拒绝 stamp 里的非安全整数",
   throws(() => Core.validate({ ...Core.empty(), records: { ...Core.empty().records, laterOnItems: { a: { stamp: [1.5, devA], deleted: true } } } }), "syncInvalidData"));
+// batchId（收藏批次号）跟着同步：合法字符串放行，坏类型当脏数据拒收——
+// 否则一个坏值会让这条收藏在所有设备的分组视图里出乱子。
+check("批次号是字符串时通过",
+  Core.validate(Core.change(Core.empty(), data(), data({ laterOnItems: [item("v3", { batchId: "b-1-abc" })] }), devA, 1)) !== null);
+check("批次号缺省时通过",
+  Core.validate(Core.change(Core.empty(), data(), data({ laterOnItems: [item("v4")] }), devA, 1)) !== null);
+check("拒绝数字型的批次号",
+  throws(() => Core.validate(Core.change(Core.empty(), data(), data({ laterOnItems: [item("v5", { batchId: 123 })] }), devA, 1)), "syncInvalidData"));
+check("拒绝对象型的批次号",
+  throws(() => Core.validate(Core.change(Core.empty(), data(), data({ laterOnItems: [item("v6", { batchId: { a: 1 } })] }), devA, 1)), "syncInvalidData"));
 
 console.log("\n── 第 8 步：PROPFIND 目录解析 ──");
 const BASE = "https://dav.example.com/dav/LaterOn/";

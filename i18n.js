@@ -131,6 +131,12 @@
       purgeCannotUndo: "彻底删除后无法恢复，也会从其他设备的回收站里消失。",
       trashPurged: "已彻底删除 {n} 篇",
       emptyTrash: "清空回收站", emptyTrashHint: "把回收站里的网页全部彻底删除",
+      // ── 收藏批次 ─────────────────────────────────────────
+      // 一次收藏动作（单篇也算）打同一个 batchId，等待整理里按批分组。
+      batchHeader: "{time} · {count} 篇", batchDate: "{y}年{m}月{day}日 {hm}", batchTimeUnknown: "更早",
+      batchLegacy: "更早收藏 · {count} 篇", batchIdentify: "从已打开的窗口识别",
+      batchIdentifyDone: "已识别 {n} 篇归入一批 · {miss} 篇没在打开的窗口里找到",
+      batchIdentifyNone: "打开的窗口里没有能对上的标签页，先开那些网页再试",
       emptyTrashConfirmTitle: "清空回收站？", emptyTrashConfirmMsg: "回收站里的 {n} 篇会被彻底删除，无法恢复。",
       emptyTrashConfirmButton: "全部删除", trashEmptied: "回收站已清空（{n} 篇）",
       editProjectTitle: "编辑「{name}」", projectNameLabel: "项目名称", projectNamePlaceholder: "这个类目叫什么",
@@ -352,6 +358,13 @@
       purgeCannotUndo: "This can’t be undone, and it disappears from Trash on your other devices too.",
       trashPurged: "Permanently deleted {n} page(s)",
       emptyTrash: "Empty Trash", emptyTrashHint: "Permanently delete everything in the Trash",
+      // ── Save batches ───────────────────────────────────
+      // Every save action (single page included) stamps one batchId; the Inbox
+      // groups pages by batch.
+      batchHeader: "{time} · {count} page(s)", batchDate: "{hm} {m}/{day}/{y}", batchTimeUnknown: "Earlier",
+      batchLegacy: "Earlier saves · {count} page(s)", batchIdentify: "Identify from open windows",
+      batchIdentifyDone: "Matched {n} page(s) into one batch · {miss} not found among open windows",
+      batchIdentifyNone: "No matching tabs among the open windows — open those pages first and try again",
       emptyTrashConfirmTitle: "Empty the Trash?", emptyTrashConfirmMsg: "{n} page(s) in the Trash will be permanently deleted. This can’t be undone.",
       emptyTrashConfirmButton: "Delete all", trashEmptied: "Trash emptied ({n} page(s))",
       editProjectTitle: "Edit “{name}”", projectNameLabel: "Project name", projectNamePlaceholder: "Name this project",

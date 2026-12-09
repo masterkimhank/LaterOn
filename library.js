@@ -165,6 +165,10 @@ const tr = (key, vars) => {
     coverPickLimitError: "封面最多用 {n} 张，先点 × 取消一张。",
     coverPicksFull: "已经挑满 {n} 张，想换别的先点 × 取消一张。",
     customCoverActive: "上面那张自定义封面正生效，移除它才会用下面挑的这几张。",
+    batchHeader: "{time} · {count} 篇", batchDate: "{y}年{m}月{day}日 {hm}", batchTimeUnknown: "更早",
+    batchLegacy: "更早收藏 · {count} 篇", batchIdentify: "从已打开的窗口识别",
+    batchIdentifyDone: "已识别 {n} 篇归入一批 · {miss} 篇没在打开的窗口里找到",
+    batchIdentifyNone: "打开的窗口里没有能对上的标签页，先开那些网页再试",
     projectUpdateCollage: "封面组合", projectChangesSaved: "{changes}已保存"
   };
   return String(fallback[key] || key).replace(/\{(\w+)\}/g, (_, k) => vars?.[k] ?? `{${k}}`);
@@ -1392,6 +1396,10 @@ function renderCardsView() {
     if (index === undefined || index >= renderLimit) { card.remove(); cardMap.delete(id); }
   }
   const token = ++libraryRenderToken;
+  // 组头是旧顺序的界标：卡片要重排了就先全清，等这次铺完再按新顺序重插。
+  // 留着旧组头跑增量对齐，卡片会被插到组头之间的错位处。
+  clearBatchHeaders();
+  batchHeadersDirty = true;
   renderCards(visible, 0, token);
   // 同步「正在读」高亮（不丢滚动：只增删/重排发生变化的卡片）。
   applyCurrentHighlight();
@@ -1807,6 +1815,18 @@ function nextLibraryRender(fn) {
   else window.setTimeout(fn, 16);
 }
 
+// grid 里第 index 张卡片的当前节点。批次组头也是 grid 的子元素，但不占卡片
+// 序号——卡片定位必须跳过它，否则增量对齐会把卡片插到组头的错位处。
+function cardNodeAt(index) {
+  let seen = 0;
+  for (const node of grid.children) {
+    if (node.classList && node.classList.contains("batch-head")) continue;
+    if (seen === index) return node;
+    seen += 1;
+  }
+  return null;
+}
+
 function renderCards(visible, start, token) {
   if (token !== libraryRenderToken) return;
   // 只画到「已经翻到的那一页」。visible 本身是完整的，截断发生在 DOM 这一层。
@@ -1818,7 +1838,8 @@ function renderCards(visible, start, token) {
     let card = cardMap.get(item.id);
     if (!card) { card = createCard(item); cardMap.set(item.id, card); }
     else updateCard(card, item);
-    if (grid.children[index] !== card) grid.insertBefore(card, grid.children[index] || null);
+    const anchor = cardNodeAt(index);
+    if (anchor !== card) grid.insertBefore(card, anchor);
   }
   if (initialLocateItemId && cardMap.has(initialLocateItemId)) {
     const targetId = initialLocateItemId;
@@ -1836,7 +1857,117 @@ function renderCards(visible, start, token) {
   }
   // 只在整次渲染的最后一批结束时高亮一次，而不是每批都扫一遍全部卡片。
   applyCurrentHighlight();
+  if (batchHeadersDirty) { batchHeadersDirty = false; syncBatchHeaders(visible); }
   syncLoadMore();
+}
+
+// ── 等待整理的批次分组 ─────────────────────────────────────
+// 同一次收藏动作（单篇也算）落库时打同一个 batchId（见 background.js），
+// 在「等待整理」里按批插组头：什么时间收的 · 这批还有几篇没归类。
+// 没打 batchId 的是批次功能之前收的存量，归进「更早收藏」一组，
+// 组头带「从已打开的窗口识别」——按当前所有窗口的标签网址把它们补成一批。
+// 身份锚在批次上而不是 windowId 上：窗口关了、重启了都认得出。
+let batchHeaderMap = new Map();
+let batchHeadersDirty = false;
+
+function clearBatchHeaders() {
+  for (const head of batchHeaderMap.values()) head.remove();
+  batchHeaderMap.clear();
+}
+
+// 「b-1765352100000-ab12cd34」→ 「2026年12月10日 14:30」。解析不出就用「更早」。
+function formatBatchTime(batchId) {
+  const ms = Number((/^b-(\d+)-/.exec(batchId || "") || [])[1]);
+  if (!Number.isFinite(ms)) return tr("batchTimeUnknown");
+  const d = new Date(ms);
+  const pad = (n) => String(n).padStart(2, "0");
+  return tr("batchDate", { y: d.getFullYear(), m: d.getMonth() + 1, day: d.getDate(), hm: `${pad(d.getHours())}:${pad(d.getMinutes())}` });
+}
+
+function buildBatchHeader(label, legacy) {
+  const head = document.createElement("div");
+  head.className = "batch-head";
+  const text = document.createElement("span");
+  text.className = "batch-head-label";
+  text.textContent = label;
+  head.appendChild(text);
+  if (legacy) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "batch-identify";
+    button.textContent = tr("batchIdentify");
+    button.addEventListener("click", identifyLegacyBatch);
+    head.appendChild(button);
+  }
+  return head;
+}
+
+function syncBatchHeaders(visible) {
+  // 只在纯「等待整理」视图分组；搜索（包括收窄到等待整理的搜索）是找东西，
+  // 结果按命中排，插组头只会添乱。
+  const groupable = !query && activeProject === "unfiled";
+  clearBatchHeaders();
+  if (!groupable) return;
+  // 计数用整批（当前等待整理里该 batchId 的全部条目），不是眼前这一段——
+  // 同批被排序打散时，组头只出现在批次第一次出现的地方，数字仍说全批。
+  const counts = new Map();
+  for (const item of visible) {
+    const key = item.batchId || "";
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  const seen = new Set();
+  for (const item of visible) {
+    const key = item.batchId || "";
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const legacy = !item.batchId;
+    const count = counts.get(key);
+    const label = legacy
+      ? tr("batchLegacy", { count })
+      : tr("batchHeader", { time: formatBatchTime(item.batchId), count });
+    const head = buildBatchHeader(label, legacy);
+    const card = cardMap.get(item.id);
+    if (card && card.parentNode === grid) grid.insertBefore(head, card);
+    batchHeaderMap.set(item.id, head);
+  }
+}
+
+// 把没有批次的存量条目按「已打开窗口的标签网址」识别归批。
+// 只读标签页，不动任何窗口/标签；命中就给同一批新批次号，没命中的留在「更早收藏」。
+async function identifyLegacyBatch() {
+  const legacy = visibleItems.filter((item) => !item.batchId);
+  if (!legacy.length) return;
+  let urls;
+  try {
+    const tabs = await chrome.tabs.query({});
+    urls = new Set(tabs.map((tab) => (tab.url || "").split("#")[0]).filter(Boolean));
+  } catch {
+    showToast(tr("operationFailed"), 4000);
+    return;
+  }
+  const hit = legacy.filter((item) => urls.has((item.url || "").split("#")[0]));
+  if (!hit.length) {
+    showToast(tr("batchIdentifyNone"), 4000);
+    return;
+  }
+  const batchId = `b-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  try {
+    // 在读回的副本上改，写成功才合并进内存；写失败内存原样，界面重画即回退。
+    const loaded = await ItemStore.load(chrome.storage.local);
+    const hitIds = new Set(hit.map((item) => item.id));
+    for (const item of loaded.items) {
+      if (hitIds.has(item.id)) item.batchId = batchId;
+    }
+    await chrome.storage.local.set(ItemStore.writePatch(loaded.items, loaded.details));
+    for (const item of items) {
+      if (hitIds.has(item.id)) item.batchId = batchId;
+    }
+  } catch {
+    showToast(tr("operationFailed"), 4000);
+    return;
+  }
+  showToast(tr("batchIdentifyDone", { n: hit.length, miss: legacy.length - hit.length }), 5000);
+  renderCardsView();
 }
 
 // ── 分页：首屏只铺一页，滚到底再续 ────────────────────────────
@@ -1862,7 +1993,11 @@ function loadMoreCards() {
   const token = ++libraryRenderToken;
   // 前面那一段已经在 DOM 里、顺序也没变，直接从现有末尾往下接；
   // 万一对不上（比如上一批还没画完就被打断），老老实实从头铺一遍，保证顺序正确。
-  const start = grid.children.length === cardMap.size ? cardMap.size : 0;
+  // 组头不占卡片序号，计数要跳过它（见 cardNodeAt）。
+  const cardCount = [...grid.children].filter((node) => !node.classList?.contains("batch-head")).length;
+  const start = cardCount === cardMap.size ? cardMap.size : 0;
+  // 新的一页里可能藏着某个批次的第一张卡片，铺完要按新页重插组头。
+  batchHeadersDirty = true;
   renderCards(visibleItems, start, token);
 }
 

@@ -306,6 +306,22 @@ select:hover { border-color: var(--card-line); }
    今天切到图板视图时 renderBoards() 会先把卡片清空，空的栅格看不出问题；但「没有子元素」
    不等于「隐藏」——hidden 该生效就得生效，别让下一个人以为这里已经处理过了。 */
 .grid[hidden] { display: none; }
+/* ── 等待整理的批次组头 ── 组头是 grid 的子元素但要横跨整行；
+   「从已打开的窗口识别」只在「更早收藏」组头出现（见 library.js）。 */
+.batch-head {
+  grid-column: 1 / -1;
+  display: flex; align-items: center; gap: 10px;
+  margin-top: -6px; user-select: none;
+}
+.batch-head::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.batch-head-label { color: var(--muted); font-size: 11px; font-weight: 640; letter-spacing: .02em; white-space: nowrap; }
+.batch-identify {
+  border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px;
+  background: var(--field-soft); color: var(--accent);
+  font-size: 11px; font-weight: 640; cursor: pointer;
+}
+.batch-identify:hover { background: var(--accent-soft); border-color: transparent; }
+.batch-identify:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 72%, transparent); outline-offset: 1px; }
 .card {
   position: relative; overflow: hidden; min-width: 0;
   border: 1px solid var(--card-line); border-radius: var(--radius);
