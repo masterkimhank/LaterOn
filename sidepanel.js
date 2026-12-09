@@ -864,6 +864,9 @@ document.querySelector("#openLibrary").addEventListener("click", async () => {
       type: "OPEN_LIBRARY",
       context: {
         source: "sidepanel",
+        // 告诉后台「人在哪个窗口」：收藏库要跟着人走（挪到这个窗口），
+        // 而不是待在它原来的窗口、把焦点拽回去。
+        windowId: activeTab?.windowId,
         projectId: activeProject,
         filter,
         focusItemId: currentItemId

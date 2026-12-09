@@ -42,6 +42,7 @@
 | 1.77.0 | 2026-12-03 | 发版 | 回收站 + 上述 14 处缺陷修复合成一版 | `manifest.json` `CHANGELOG.md` `IMPROVEMENTS.md` | 单测 87/87、e2e 6/6 |
 | — | 2026-12-09 | 修 bug | 三轮审计 5 项：浮层确认失败静默关闭、同窗口旧浮层收错批次、进度条批次号跨 SW 重启失效、删项目拿旧快照整表写回、换封面分两次写 | `picker-ui.js` `content-folder-picker.js` `background.js` `library.js` `sidepanel.js` | `picker-reopen.test.js` / `save-all-tabs.test.js` / `save-progress.test.js` / `project-delete.test.js` 追加；`cover-save-failure.test.js` 重写；新增 `tests/helpers/project-delete.js` |
 | — | 2026-12-10 | 新功能 | 收藏批次：等待整理按批分组，存量可「从已打开的窗口识别」归批 | `background.js` `library.js` `library.css` `i18n.js` `webdav-sync-core.js` | `batch-group.test.js`（17 项）、`batch-identify.test.js`（13 项）；`card-order.test.js` / `save-all-tabs.test.js` / `save-single-page.test.js` / `webdav-sync-core.test.js` 追加 |
+| — | 2026-12-10 | 修 bug | 「展开全屏」的收藏库跟人走：从侧栏点开时挪到调用方窗口，不再把焦点拽回旧窗口 | `background.js` `sidepanel.js` | `open-library-window.test.js`（13 项，切真实 openLibrary） |
 
 ---
 
@@ -75,6 +76,28 @@
 ### 验证
 
 单测 95 个文件 95/95（61 秒）：新增 `batch-group.test.js`（分组渲染 17 项）、`batch-identify.test.js`（识别 13 项）；`save-all-tabs` 追加「11 篇同批同号 + 重复条目归本批」、`save-single-page` 追加「重复收藏归批」、`webdav-sync-core` 追加 4 条 `batchId` 校验。e2e 6/6（110 秒，真 Chromium 装真扩展）。反证三处全部精确红：①批次号挪到每篇生成 → 「同批同号」红；②去掉 `!query` → 「搜索无组头」红；③识别不落批 → 「归入新批次」红；恢复后 `git diff` 核对恰好只剩本次功能改动。
+
+---
+
+## 未发布 — 「展开全屏」的收藏库跟人走（2026-12-10）
+
+### 为什么改
+
+用户报「切换窗口扩展的焦点不会移动到前台窗口」。核实后是 `openLibrary()` 的窗口选择：它找到已打开的收藏库标签后 `chrome.windows.update(existing.windowId, { focused: true })`——**无条件聚焦库页所在窗口**。场景：库页开在窗口 A，人切到窗口 B 的侧栏点「展开全屏」，收藏库留在 A 并把焦点拽回 A，人眼前的 B 窗口毫无反应。
+
+### 改了什么
+
+- **`background.js` `openLibrary()`**：`context.windowId`（整数才认）作为目标窗口。已有库页且在别的窗口 → `chrome.tabs.move(existing.id, { windowId, index: -1 })` **挪过来**（保住「收藏库只有一个标签」的单实例原则，不产生多份同时渲染的库页）→ `update({active:true, url})`（现场参数照旧）→ 聚焦目标窗口。没有库页 → `tabs.create({ url, windowId })` 在当前窗口新建。move 失败（目标窗口刚被关掉）→ catch 回退旧行为（聚焦库页所在窗口），不崩。不带 `windowId` 的入口（工具栏 / 地址栏）行为不变：库页不动、`tabs.create` 交给浏览器默认开在聚焦窗口。
+- **`sidepanel.js`**：发起 `OPEN_LIBRARY` 时把自己所在窗口的 id（`activeTab.windowId`，来自 `tabs.query({active, currentWindow})`——侧栏上下文里 `currentWindow` 就是侧栏所在窗口）放进 `context`。字段加在 `focusItemId` 之后，`sidepanel-fullscreen-context.test.js` 的静态正则不受影响。
+
+### 边界
+
+- 侧栏「当前页面」不跟随前台窗口、侧栏本体不随窗口切换显示——都是 Chrome 平台行为（`sidePanel.open()` 必须在用户手势里调用，`onFocusChanged` 里调不了），明确不做。
+- 库页点卡片开文章仍是「库页自己的标签导航过去」（它在自己窗口里激活 + `windows.update focused`），语义正确，不动。
+
+### 验证
+
+新增 `tests/open-library-window.test.js`（13 项，`vm` 切**真实** `openLibrary`，不重写逻辑）：库页在旧窗口 → 挪到 B + 焦点落 B；已在当前窗口 → 只激活；当前没有 → `create` 带 `windowId`；非侧栏入口行为不变；move 失败回退不崩；现场参数（from/project/filter/focus）照旧带上。反证：焦点逻辑改回旧行为（恒聚焦库页原窗口）→ 「不再拽回 A」精确红；恢复后 `git diff` 核对只剩本次改动。test-all 96/96（62 秒）。
 
 ---
 

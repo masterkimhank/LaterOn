@@ -2752,6 +2752,9 @@ async function openLibrary(context = null) {
     if (context.focusItemId) target.searchParams.set("focus", String(context.focusItemId));
   }
   const url = target.href;
+  // 调用方所在窗口：侧栏会带上自己所在窗口的 id。没有就交给浏览器默认
+  //（tabs.create 开在聚焦窗口），工具栏 / 地址栏入口本来就是人在前台操作。
+  const targetWindowId = Number.isInteger(context?.windowId) ? context.windowId : null;
   const tabs = await chrome.tabs.query({});
   const existing = tabs.find((tab) => {
     const candidate = tab.url || tab.pendingUrl || "";
@@ -2762,10 +2765,22 @@ async function openLibrary(context = null) {
     // 已经打开的收藏库也要接住侧栏当前现场；更新 URL 会让它重新初始化，
     // 比在两个页面之间额外维护一条临时消息链更可靠。
     if ((existing.url || existing.pendingUrl) !== url) patch.url = url;
+    // 收藏库跟人走：人在 B 窗口的侧栏点「展开全屏」，库页就从 A 挪过来
+    //（单实例不变，只挪窗口），而不是把焦点拽回 A——那会像「点了没反应」。
+    let moved = false;
+    if (targetWindowId != null && existing.windowId !== targetWindowId) {
+      try {
+        await chrome.tabs.move(existing.id, { windowId: targetWindowId, index: -1 });
+        moved = true;
+      } catch {
+        // 目标窗口可能刚被关掉：回退到「聚焦库页所在窗口」。
+      }
+    }
     await chrome.tabs.update(existing.id, patch);
-    if (existing.windowId) await chrome.windows.update(existing.windowId, { focused: true });
+    const focusId = moved ? targetWindowId : (existing.windowId ?? targetWindowId);
+    if (focusId != null) await chrome.windows.update(focusId, { focused: true }).catch(() => {});
   } else {
-    await chrome.tabs.create({ url });
+    await chrome.tabs.create(targetWindowId != null ? { url, windowId: targetWindowId } : { url });
   }
 }
 
