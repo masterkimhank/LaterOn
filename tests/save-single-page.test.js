@@ -146,7 +146,7 @@ async function waitForDone(deadlineMs = 8000) {
   const deadline = Date.now() + deadlineMs;
   while (Date.now() < deadline) {
     const stage = store.laterOnDiag?.lastStage;
-    if (stage === "完成" || stage === "失败") return stage;
+    if (stage === "stage.done" || stage === "stage.failed" || stage === "完成" || stage === "失败") return stage;
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
   return store.laterOnDiag?.lastStage;
@@ -298,7 +298,7 @@ const check = (label, ok, extra = "") => {
   check("绝不打开独立选择窗口", windowsCreated.length === windowsBeforeFallback, `窗口 +${windowsCreated.length - windowsBeforeFallback}`);
   check("会重试但不会无限等待", fallbackElapsed >= PICKER_TIMEOUT_MS * 2 && fallbackElapsed < PICKER_TIMEOUT_MS * 2 + 1500, `${fallbackElapsed}ms`);
   check("网页上给出重试提示", pills.some((entry) => /页面加载完成后再试/.test(entry.items?.[0]?.text || "")), pills.at(-1)?.items?.[0]?.text);
-  check("诊断里写明网页内选择框未打开", store.laterOnDiag?.lastStage === "网页内选择框未打开", store.laterOnDiag?.lastStage);
+  check("诊断里写明网页内选择框未打开（stage.pickerNotOpen）", store.laterOnDiag?.lastStage === "stage.pickerNotOpen", store.laterOnDiag?.lastStage);
   await sendFromPage({ type: "CANCEL_BATCH_SAVE" });
 
   // ── 第 9 步：在全屏收藏库按 Alt+1，要有页内文字反馈 ─────────

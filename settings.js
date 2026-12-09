@@ -426,7 +426,10 @@ async function renderDiag() {
     if (!diag.lastStage) {
       stageEl.textContent = t("neverRan");
     } else {
-      const parts = [t("stageLine", { stage: diag.lastStage, time: relativeTime(diag.lastStageAt || diag.lastRunAt) })];
+      // 后台存的是稳定键（stage.*），这里按语言翻译；旧版本存的中文原文没有前缀，
+      // 原样回显，不强行猜。
+      const stageText = diag.lastStage.startsWith("stage.") ? t(diag.lastStage) : diag.lastStage;
+      const parts = [t("stageLine", { stage: stageText, time: relativeTime(diag.lastStageAt || diag.lastRunAt) })];
       if (diag.lastProgress) parts.push(t("progressLabel", { p: diag.lastProgress }));
       if (diag.lastTabCount != null) parts.push(t("tabCount", { n: diag.lastTabCount }));
       stageEl.textContent = parts.join(" · ");

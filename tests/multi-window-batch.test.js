@@ -189,7 +189,7 @@ function createHarness(initialTabs, initialSession = {}) {
     const deadline = Date.now() + deadlineMs;
     while (Date.now() < deadline) {
       const stage = store.laterOnDiag?.lastStage;
-      if (stage === "完成" || stage === "失败") return stage;
+      if (stage === "stage.done" || stage === "stage.failed" || stage === "完成" || stage === "失败") return stage;
       await new Promise((r) => setTimeout(r, 20));
     }
     return store.laterOnDiag?.lastStage;

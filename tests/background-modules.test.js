@@ -38,7 +38,9 @@ const backgroundBytes = Buffer.byteLength(background.replace(/\r\n/g, "\n"));
 // 预算 133000 → 140000：待确认批次加「批次令牌」——生成、写进槽位、跟浮层 payload
 // 下发、确认 / 取消回传核对、被顶掉时给出可读理由（约 5.2KB；注释按本仓风格写全了
 // 来龙去脉，代码本身不到 1KB）。仍然守住的底线是：网页内执行的大函数一律不许搬回来。
-assert.ok(backgroundBytes < 140000, `background.js 重新膨胀到 ${backgroundBytes} bytes`);
+// 预算 140000 → 146000：自检阶段标记改稳定键（stage.*）——STAGE 常量表 + 13 处改键，
+// 约 2.4KB，同样是注释为主；换来的是 en 用户设置页不再是中文原文。
+assert.ok(backgroundBytes < 146000, `background.js 重新膨胀到 ${backgroundBytes} bytes`);
 
 assert.ok(metadata.includes("function extractPageMetadataForShortcut"));
 assert.ok(translation.includes("function togglePageTranslation"));

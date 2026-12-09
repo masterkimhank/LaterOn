@@ -529,7 +529,7 @@ async function init() {
   // 写回必须连详情表一起：索引里已经不存摘要 / 封面，剥掉的值要在同一次 set 里落进详情表，
   // 否则「这次补 doneAt」会把老数据里还没搬家的摘要顺手删掉。
   if (items.some((item, i) => item.doneAt && !Number(rawItems[i]?.doneAt))) {
-    chrome.storage.local.set(ItemStore.writePatch(items, loaded.details));
+    chrome.storage.local.set(ItemStore.writePatch(items, loaded.details)).catch(() => {});
   }
   projects = sortPinnedFirst(result[PROJECTS_KEY] || []);
   // 首屏卡片建出来时自己就会把下拉填对，初始化这次 render 不必再全量重建一遍下拉
@@ -2214,7 +2214,7 @@ function selectProject(projectId, { asHome = false } = {}) {
   pageTitleMode = asHome ? "home" : "section";
   renderProjects();
   render();
-  chrome.storage.local.set({ [ACTIVE_PROJECT_KEY]: activeProject });
+  chrome.storage.local.set({ [ACTIVE_PROJECT_KEY]: activeProject }).catch(() => {});
 }
 
 function normalizeProject(projectId) {
@@ -2934,7 +2934,7 @@ async function openItem(event, item) {
   if (!target) { showToast(tr("invalidUrlShort")); return; }
 
   // 记下「正在读这篇」——侧栏据此高亮并滚动定位到它，两个视图保持一致。
-  chrome.storage.local.set({ [CURRENT_ITEM_KEY]: item.id });
+  chrome.storage.local.set({ [CURRENT_ITEM_KEY]: item.id }).catch(() => {});
 
   const windowId = await resolveWindowId();
   const openTab = await globalThis.LaterOnTabs.findOpen(target, { excludeTabId: libraryTabId });

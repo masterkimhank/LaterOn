@@ -56,11 +56,12 @@
   }
 
   // 进入页面即应用主题（本地存储很快，仅极轻微闪烁）。
-  get().then((settings) => applyTheme(settings.theme));
+  // 读写失败只当「保持原样」，不能留下 Uncaught (in promise)。
+  get().then((settings) => applyTheme(settings.theme)).catch(() => {});
   watch((settings) => applyTheme(settings.theme));
   if (window.matchMedia) {
     const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const onChange = () => get().then((s) => { if (s.theme === "system") applyTheme("system"); });
+    const onChange = () => get().then((s) => { if (s.theme === "system") applyTheme("system"); }).catch(() => {});
     if (media.addEventListener) media.addEventListener("change", onChange);
     else if (media.addListener) media.addListener(onChange);
   }

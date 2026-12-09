@@ -1571,7 +1571,7 @@ function renderProjectFilters() {
       resetSearchScope();
       renderProjectFilters();
       render();
-      chrome.storage.local.set({ [ACTIVE_PROJECT_KEY]: activeProject });
+      chrome.storage.local.set({ [ACTIVE_PROJECT_KEY]: activeProject }).catch(() => {});
     });
     container.append(button);
   });
@@ -1942,7 +1942,7 @@ async function openItem(item) {
     return;
   }
   // 记下「正在读这篇」——全屏界面据此高亮并滚动定位，两个视图保持一致。
-  chrome.storage.local.set({ [CURRENT_ITEM_KEY]: item.id });
+  chrome.storage.local.set({ [CURRENT_ITEM_KEY]: item.id }).catch(() => {});
   const openTab = await globalThis.LaterOnTabs.findOpen(target);
   if (openTab) {
     if (autoMarkRead && item.status === "unread") await updateItem(item.id, { status: "reading" });

@@ -182,6 +182,22 @@ const COVERS_KEY = "laterOnCovers";
 const PENDING_KEY = "laterOnPendingBatch";
 const PENDING_PREFIX = "laterOnPendingBatch:";
 const PENDING_TTL_MS = 10 * 60 * 1000;
+// 自检「最近一次执行进度」的阶段标记：存稳定键（stage.*），显示侧再按语言翻译。
+// 直接存中文的话，en 用户在设置页看到的就是中文原文。终端态（DONE/FAILED）
+// 被测试与取证脚本当作「这一批跑完了」的信号，改值要同步三处等待逻辑。
+const STAGE = {
+  WAITING_PICKER: "stage.waitingPicker",
+  START: "stage.start",
+  READ_TABS: "stage.readTabs",
+  NOTHING_TODO: "stage.nothingTodo",
+  START_SAVE: "stage.startSave",
+  FAILED: "stage.failed",
+  PICKER_NOT_OPEN: "stage.pickerNotOpen",
+  SAVING: "stage.saving",
+  DONE: "stage.done",
+  CANCELLED: "stage.cancelled"
+};
+
 // 窗口 id 拿不到时（极少数内部调用）统一落到一个兜底槽，仍然不会盖掉别人的批次。
 function pendingKeyFor(windowId) {
   return `${PENDING_PREFIX}${Number.isInteger(windowId) ? windowId : "unknown"}`;
@@ -1088,7 +1104,7 @@ async function quickSave(tab, source = "shortcut") {
     const savedCount = countAlreadySaved(storedItems, [tab]);
     await recordDiag({
       lastTrigger: source,
-      lastStage: "等待选择项目",
+      lastStage: STAGE.WAITING_PICKER,
       lastStageAt: Date.now(),
       lastRunAt: Date.now(),
       lastTabCount: 1
@@ -1608,15 +1624,15 @@ async function saveAllTabsInWindow(source = "shortcut") {
   const stage = (patch) => recordDiag({ lastTrigger: source, lastStageAt: Date.now(), ...patch });
 
   try {
-    await stage({ lastStage: "开始", lastRunAt: Date.now() });
+    await stage({ lastStage: STAGE.START, lastRunAt: Date.now() });
 
     const tabs = await chrome.tabs.query({ currentWindow: true });
     const targets = tabs.filter((tab) => isWebUrl(tab.url));
-    await stage({ lastStage: "读取标签页", lastTabCount: targets.length });
+    await stage({ lastStage: STAGE.READ_TABS, lastTabCount: targets.length });
 
     if (!targets.length) {
       await recordDiag({
-        lastStage: "结束（没有可添加的网页）",
+        lastStage: STAGE.NOTHING_TODO,
         lastAdded: 0,
         lastDuplicated: 0,
         lastEnriched: 0,
@@ -1645,7 +1661,7 @@ async function saveAllTabsInWindow(source = "shortcut") {
 
     // 用户关掉了「先选项目」：直接用上次用过的项目开始。
     if (settings.askFolderOnBatch === false) {
-      await stage({ lastStage: "开始添加（未启用项目选择）" });
+      await stage({ lastStage: STAGE.START_SAVE });
       return runBatchSave({
         tabs: targets,
         source,
@@ -1655,11 +1671,11 @@ async function saveAllTabsInWindow(source = "shortcut") {
       });
     }
 
-    await stage({ lastStage: "等待选择项目", lastTabCount: targets.length });
+    await stage({ lastStage: STAGE.WAITING_PICKER, lastTabCount: targets.length });
     return askFolderThenSave({ tabs: targets, source, activeTab, savedCount, remembered });
   } catch (error) {
     await recordDiag({
-      lastStage: "失败",
+      lastStage: STAGE.FAILED,
       lastError: String(error?.message || error),
       lastErrorAt: Date.now()
     }).catch(() => {});
@@ -1729,7 +1745,7 @@ async function askFolderThenSave({ tabs, source = "shortcut", activeTab = null, 
       ? (en ? "Couldn’t open the project picker. Wait for the page to finish loading and try again." : "没能打开项目选择框，请等页面加载完成后再试")
       : (en ? "The project picker can’t open on this page. Switch to a regular web page and try again." : "当前页面不支持网页内选择框，请切到普通网页后再试");
     await recordDiag({
-      lastStage: "网页内选择框未打开",
+      lastStage: STAGE.PICKER_NOT_OPEN,
       lastStageAt: Date.now(),
       lastError: message,
       lastErrorAt: Date.now()
@@ -1773,7 +1789,7 @@ async function runBatchSave({ tabs, source = "shortcut", notifyTabId = null, pro
     const targets = tabs || [];
     if (!targets.length) {
       await recordDiag({
-        lastStage: "结束（没有可添加的网页）",
+        lastStage: STAGE.NOTHING_TODO,
         lastError: "这一批里没有可添加的网页",
         lastErrorAt: Date.now(),
         lastResultAt: Date.now()
@@ -1804,7 +1820,7 @@ async function runBatchSave({ tabs, source = "shortcut", notifyTabId = null, pro
       // 光靠网页上的药丸看不出还剩多少。
       updateSaveProgress(progressId, { phase: "extract", done: i, label: tab.title || tab.url || "" });
       await stage({
-        lastStage: "逐个添加中",
+        lastStage: STAGE.SAVING,
         lastProgress: `${i + 1}/${targets.length}`,
         lastAdded: added,
         lastDuplicated: duplicated
@@ -1923,7 +1939,7 @@ async function runBatchSave({ tabs, source = "shortcut", notifyTabId = null, pro
     }
 
     await stage({
-      lastStage: "完成",
+      lastStage: STAGE.DONE,
       lastAdded: added,
       lastDuplicated: duplicated,
       lastMoved: movedCount,
@@ -1937,7 +1953,7 @@ async function runBatchSave({ tabs, source = "shortcut", notifyTabId = null, pro
   } catch (error) {
     // 任何一步抛错都要留下痕迹，避免再次出现「按了没反应、也不知道为什么」。
     await recordDiag({
-      lastStage: "失败",
+      lastStage: STAGE.FAILED,
       lastError: String(error?.message || error),
       lastErrorAt: Date.now()
     }).catch(() => {});
@@ -2272,7 +2288,7 @@ async function cancelPendingBatch(windowId = null, token = null) {
   const picked = pickPendingBatch(await readPendingBatches(), windowId, token);
   const had = !!picked;
   if (picked) await chrome.storage.session.remove(picked.key);
-  if (had) await recordDiag({ lastStage: "已取消（没有添加任何页面）", lastResultAt: Date.now() });
+  if (had) await recordDiag({ lastStage: STAGE.CANCELLED, lastResultAt: Date.now() });
   return { ok: true, cancelled: had };
 }
 

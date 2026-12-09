@@ -202,7 +202,7 @@ async function waitForBatchDone(deadlineMs = 12000) {
   const deadline = Date.now() + deadlineMs;
   while (Date.now() < deadline) {
     const stage = store.laterOnDiag?.lastStage;
-    if (stage === "完成" || stage === "失败") return stage;
+    if (stage === "stage.done" || stage === "stage.failed" || stage === "完成" || stage === "失败") return stage;
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
   return store.laterOnDiag?.lastStage;
@@ -300,7 +300,7 @@ const check = (label, ok, extra = "") => {
   check("收藏库新增 11 条、按标签页顺序排列", addedItems.length === 11 && items[0].title === "文章一", `最上面是「${items[0].title}」`);
   check("卡死的页面降级为新收藏（没有丢）", items.some((i) => i.title === "卡死页面"));
   check("未抓全的 3 篇被标记", result.degraded === 3, `degraded=${result.degraded}`);
-  check("诊断记录为「完成」", diag.lastStage === "完成", JSON.stringify({ stage: diag.lastStage, added: diag.lastAdded, dup: diag.lastDuplicated }));
+  check("诊断记录为「完成」（stage.done 稳定键）", diag.lastStage === "stage.done", JSON.stringify({ stage: diag.lastStage, added: diag.lastAdded, dup: diag.lastDuplicated }));
 
   // ── 第 3 步：取消 / 重复触发 / 新建项目 ────────────────────
   console.log("\n── 第 3 步：取消 / 重复触发 / 新建项目 ──");
