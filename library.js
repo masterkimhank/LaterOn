@@ -1092,7 +1092,7 @@ function applyReorderPreview(index) {
   const fromIdx = ids.indexOf(drag.id);
   if (fromIdx === -1) return;
   for (let i = 0; i < ids.length; i += 1) {
-    const el = drag.container.querySelector(`[data-${drag.idAttr}="${ids[i]}"]`);
+    const el = drag.container.querySelector(`[data-${drag.idAttr}="${cssEscape(ids[i])}"]`);
     if (!el) continue;
     // 第 i 个元素原来就占第 i 个格子，算出插完后它该去哪个格子。
     let target;
@@ -1112,7 +1112,7 @@ function applyReorderPreview(index) {
 function clearReorderPreview() {
   if (drag?.layout) {
     for (const id of drag.layout.ids) {
-      const el = drag.container.querySelector(`[data-${drag.idAttr}="${id}"]`);
+      const el = drag.container.querySelector(`[data-${drag.idAttr}="${cssEscape(id)}"]`);
       if (el) el.style.transform = "";
     }
   }
@@ -1144,16 +1144,29 @@ async function commitCardOrder(dropIndex) {
     : [...full.slice(0, at), draggedId, ...full.slice(at)];
 
   const nextOrders = { ...orders, [orderScope()]: nextOrder };
+  const previousOrders = orders;
   orders = nextOrders;
-  await chrome.storage.local.set({ [ORDER_KEY]: nextOrders });
+  let orderSavedOk = true;
+  try {
+    await chrome.storage.local.set({ [ORDER_KEY]: nextOrders });
+  } catch {
+    // 写不进去就把内存拨回去：不回滚，界面上的新顺序是一条重开就弹回原位的假顺序。
+    // 下面的收尾也会照常说「顺序已保存」——谎报成功比失败本身更糟。
+    orderSavedOk = false;
+    orders = previousOrders;
+    showToast(tr("operationFailed"));
+  }
 
-  // 存好之后再收起让位效果。顺序很讲究：先关掉过渡，再抹掉预览用的 transform，
+  // 无论存没存上都要收起让位效果（失败时不收，拖拽就卡死在让位状态）。顺序很讲究：先关掉过渡，再抹掉预览用的 transform，
   // 然后 render() 按新顺序排好——三步在同一帧内完成，所以卡片直接从「让开的样子」
   // 落到最终位置，不会先弹回原位再跳过去（那一下就是以前看起来「乱跳」的观感）。
   grid.classList.add("no-transition");
   clearReorderPreview();
   // 原来不是「自定义顺序」的话，拖这一次就说明你想自己排，顺手切过去并说一声。
-  if (sort !== "custom") {
+  // 写失败的那次不算：排序方式保持原样，只重画回旧顺序。
+  if (!orderSavedOk) {
+    render();
+  } else if (sort !== "custom") {
     sort = "custom";
     sortSelect.value = "custom";
     render();

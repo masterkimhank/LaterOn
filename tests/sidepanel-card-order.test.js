@@ -37,6 +37,7 @@ const store = {
   laterOnSettings: { defaultSort: "newest" }
 };
 const listeners = [];
+let failNextSet = false;
 window.chrome = {
   storage: {
     local: {
@@ -45,6 +46,7 @@ window.chrome = {
         return Promise.resolve(Object.fromEntries(names.filter((key) => key in store).map((key) => [key, store[key]])));
       },
       set(patch) {
+        if (failNextSet) { failNextSet = false; return Promise.reject(new Error("quota")); }
         const changes = {};
         for (const [key, value] of Object.entries(patch)) {
           changes[key] = { oldValue: store[key], newValue: value };
@@ -107,8 +109,25 @@ window.eval(source);
   assert.deepStrictEqual(ids(), ["c", "a", "b"]);
   assert(!document.querySelector("#items").classList.contains("is-reordering"));
   assert.strictEqual(document.querySelectorAll(".card-drag-preview").length, 0);
-  assert.deepStrictEqual(errors, []);
-  console.log("PASS 侧栏卡片可上下拖拽并与全屏共享自定义顺序");
+
+  // ── 写失败要回滚：status 已经说了「已保存」，不回滚就是一条重开就消失的假顺序 ──
+  failNextSet = true;
+  const before = ids().join(",");
+  const retryCards = [...document.querySelectorAll("#items .item")];
+  retryCards.forEach((card, index) => {
+    card.getBoundingClientRect = () => ({ left: 0, right: 300, top: index * 110, bottom: index * 110 + 100, width: 300, height: 100 });
+  });
+  dragEvent("dragstart", retryCards[1], { x: 20, y: 120 });
+  dragEvent("dragover", document.querySelector("#items"), { x: 20, y: 10 });
+  dragEvent("drop", document.querySelector("#items"), { x: 20, y: 10 });
+  await tick(80);
+  assert.strictEqual(ids().join(","), before, `写失败后顺序应回滚，实际 ${ids().join(",")}`);
+  assert.strictEqual(document.querySelector("#status").textContent, "操作失败，请重试。",
+    document.querySelector("#status").textContent);
+  assert.strictEqual(store.laterOnSettings.defaultSort, "custom", "成功那次已切 custom；失败这次不能再动它");
+  assert.deepStrictEqual([...store.laterOnOrder.unfiled], ["c", "a", "b", "d"]);
+  assert.deepStrictEqual(errors, [], errors.join(" | "));
+  console.log("PASS 侧栏卡片可上下拖拽并与全屏共享自定义顺序（含写失败回滚）");
 })().catch((error) => {
   console.error(error);
   process.exit(1);

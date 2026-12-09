@@ -1143,6 +1143,8 @@ async function commitSidepanelCardOrder(dropIndex) {
     : [...full.slice(0, anchorIndex), draggedId, ...full.slice(anchorIndex)];
   const nextOrders = { ...orders, [sidepanelOrderScope()]: nextOrder };
   const wasCustom = sortMode === "custom";
+  const previousOrders = orders;
+  const previousSortMode = sortMode;
 
   // 先让本地界面落到最终位置，再异步写共享存储；这样松手不会先弹回原位。
   orders = nextOrders;
@@ -1151,12 +1153,21 @@ async function commitSidepanelCardOrder(dropIndex) {
   render();
   status.textContent = tr(wasCustom ? "orderSaved" : "customSortEnabled");
 
-  const stored = await chrome.storage.local.get(SETTINGS_KEY);
-  const settings = stored[SETTINGS_KEY] || {};
-  await chrome.storage.local.set({
-    [ORDER_KEY]: nextOrders,
-    [SETTINGS_KEY]: { ...settings, defaultSort: "custom" }
-  });
+  try {
+    const stored = await chrome.storage.local.get(SETTINGS_KEY);
+    const settings = stored[SETTINGS_KEY] || {};
+    await chrome.storage.local.set({
+      [ORDER_KEY]: nextOrders,
+      [SETTINGS_KEY]: { ...settings, defaultSort: "custom" }
+    });
+  } catch {
+    // 上面那句 status 已经说了「已保存」，写不进去就必须把界面拨回去，
+    // 否则用户看到的是一条重开就消失的假顺序，连一句报错都没有。
+    orders = previousOrders;
+    sortMode = previousSortMode;
+    render();
+    status.textContent = tr("operationFailed");
+  }
 }
 
 list.addEventListener("contextmenu", (event) => {
@@ -1813,7 +1824,7 @@ function createItem(item) {
   openLink.href = safeTarget(item.url) || "#";
   fragment.querySelector("h2").textContent = item.title;
   syncTitleAtSave(fragment.querySelector(".title-at-save"), item);
-  setText(fragment.querySelector(".description"), item.description);
+  setText(fragment.querySelector(".description"), IS_EMPTY_SUMMARY.test(item.description) ? tr("noDescription") : item.description);
   fragment.querySelector(".source").textContent = item.source;
   fragment.querySelector("time").textContent = formatTime(item.savedAt);
   const favicon = fragment.querySelector(".meta img");
@@ -1847,7 +1858,7 @@ function updateItemCard(article, item) {
   // 卡片 DOM 是复用的，不同步的话改完标题/摘要会一直显示旧文字。
   setText(article.querySelector("h2"), item.title);
   syncTitleAtSave(article.querySelector(".title-at-save"), item);
-  setText(article.querySelector(".description"), item.description);
+  setText(article.querySelector(".description"), IS_EMPTY_SUMMARY.test(item.description) ? tr("noDescription") : item.description);
   article.querySelector(".open-item").href = safeTarget(item.url) || "#";
   applyThumb(article, item);
 }

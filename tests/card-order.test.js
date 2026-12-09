@@ -13,6 +13,7 @@ const DIALOG_SOURCE = read("dialog.js");
 const LIBRARY_SOURCE = read("library.js");
 const LIBRARY_HTML = read("library.html");
 const LIBRARY_CSS = read("library.css");
+const I18N_SOURCE = read("i18n.js");
 
 let failures = 0;
 const check = (label, ok, extra = "") => {
@@ -48,6 +49,7 @@ function layout(window, cards) {
 }
 
 async function boot({ items, orders = {}, settings = {}, activeProject = "unfiled", holdIdle = false }) {
+  const app = { failNextSet: false };
   const store = {
     laterOnItems: JSON.parse(JSON.stringify(items)),
     laterOnProjects: [{ id: "p1", name: "项目一" }],
@@ -74,6 +76,7 @@ async function boot({ items, orders = {}, settings = {}, activeProject = "unfile
           return out;
         },
         set: async (patch) => {
+          if (app.failNextSet) { app.failNextSet = false; throw new Error("quota"); }
           for (const [key, value] of Object.entries(patch)) store[key] = JSON.parse(JSON.stringify(value));
         }
       },
@@ -90,6 +93,7 @@ async function boot({ items, orders = {}, settings = {}, activeProject = "unfile
     windows: { getCurrent: async () => ({ id: 3 }) },
     sidePanel: { open: async () => ({}), close: async () => ({}) }
   };
+  window.eval(I18N_SOURCE);
   window.eval(DIALOG_SOURCE);
   require('./helpers/item-mutation')(window);
   window.eval(LIBRARY_SOURCE);
@@ -101,10 +105,13 @@ async function boot({ items, orders = {}, settings = {}, activeProject = "unfile
   await tick();
   const grid = document.querySelector("#cardGrid");
   grid.getBoundingClientRect = () => ({ left: 0, top: 0, right: 900, bottom: 900, width: 900, height: 900 });
-  return {
-    window, document, grid, store, tick,
-    runIdle: () => { while (idleQueue.length) idleQueue.shift()({ didTimeout: false, timeRemaining: () => 50 }); }
-  };
+  app.window = window;
+  app.document = document;
+  app.grid = grid;
+  app.store = store;
+  app.tick = tick;
+  app.runIdle = () => { while (idleQueue.length) idleQueue.shift()({ didTimeout: false, timeRemaining: () => 50 }); };
+  return app;
 }
 
 // 当前屏幕上卡片的先后顺序。
@@ -366,6 +373,39 @@ async function dragCard({ window, grid, tick }, fromId, index) {
     check("没有被扔到全部条目的最后（末尾仍是 bulk-119）", saved[saved.length - 1] === "bulk-119", saved[saved.length - 1]);
     check("仍然停在前一页的范围里（不是第 120 名）", saved.indexOf("bulk-0") < 60, `第 ${saved.indexOf("bulk-0") + 1} 位`);
     check("屏幕上看得到它", !!app.grid.querySelector('.card[data-id="bulk-0"]'));
+  }
+
+  // ── ⑧c 写入失败：内存回滚、排序方式不动、报错而不是谎报「已保存」 ──
+  // storage.set 被拒（磁盘异常 / 配额）时，旧实现只是 await 抛出没人接：
+  // 屏幕上留着新顺序、toast 照说「顺序已保存」，重开页面全部弹回。
+  console.log("\n── ⑧c 写失败要回滚 ──");
+  {
+    const app = await boot({ items: [item("a", 1), item("b", 2), item("c", 3)], settings: { defaultSort: "newest" } });
+    const before = orderOnScreen(app.grid).join("");
+    app.failNextSet = true;
+    await dragCard(app, "a", 1);
+    check("写失败后屏幕顺序回滚（不等重开才发现）", orderOnScreen(app.grid).join("") === before,
+      `${orderOnScreen(app.grid).join("")} ≠ ${before}`);
+    check("写失败后不切换自定义顺序", app.store.laterOnSettings.defaultSort === "newest",
+      JSON.stringify(app.store.laterOnSettings));
+    check("报「操作失败」而不是「顺序已保存」", (app.document.querySelector("#toast")?.textContent || "").includes("操作失败"),
+      app.document.querySelector("#toast")?.textContent);
+    check("存储里没有留下这次的顺序", !app.store.laterOnOrder?.unfiled, JSON.stringify(app.store.laterOnOrder));
+  }
+
+  // ── ⑧d 恶意 id（含引号）也不许炸掉拖拽 ──
+  // 条目 id 属于不可信输入：备份文件里的 id 可以是任意非空字符串（backup-import 只验非空）。
+  // id 里有 " 的话，applyReorderPreview / clearReorderPreview 拼 selector 会抛 SyntaxError，
+  // 拖拽卡死在让位状态。修复后用 cssEscape 包一层，拖拽照常完成。
+  console.log("\n── ⑧d 含引号的 id 不炸拖拽 ──");
+  {
+    const evil = 'x"q';
+    const app = await boot({ items: [item("a", 3), item(evil, 2), item("c", 1)] });
+    await dragCard(app, "a", 1);
+    check("含引号的 id：拖拽正常退出排序状态", !app.grid.classList.contains("is-reordering"),
+      app.grid.className);
+    check("含引号的 id：顺序照样写进存储", (app.store.laterOnOrder?.unfiled || []).length === 3,
+      JSON.stringify(app.store.laterOnOrder));
   }
 
   // ── ⑨ 样式与选项 ──
