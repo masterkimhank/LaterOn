@@ -2709,10 +2709,19 @@ async function commitRename(id, input) {
     renderProjects();
     return;
   }
+  const previousProjects = projects;
   projects = projects.map((entry) => entry.id === id ? { ...entry, name } : entry);
   renderProjects();
-  await chrome.storage.local.set({ [PROJECTS_KEY]: projects });
-  showToast(tr("renamedTo", { name }));
+  try {
+    await chrome.storage.local.set({ [PROJECTS_KEY]: projects });
+    showToast(tr("renamedTo", { name }));
+  } catch {
+    // 写不进去就把名字拨回去：侧栏已经画出新名字了，不回滚就是一条
+    // 「重开就变回去」的假改名，用户还以为保存成功了。
+    projects = previousProjects;
+    renderProjects();
+    showToast(tr("operationFailed"));
+  }
 }
 
 async function toggleProjectArchive(id) {
