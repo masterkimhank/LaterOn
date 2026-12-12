@@ -169,6 +169,8 @@ const tr = (key, vars) => {
     batchLegacy: "更早收藏 · {count} 篇", batchIdentify: "从已打开的窗口识别",
     batchIdentifyDone: "已识别 {n} 篇归入一批 · {miss} 篇没在打开的窗口里找到",
     batchIdentifyNone: "打开的窗口里没有能对上的标签页，先开那些网页再试",
+    batchHeadHint: "点击只看这一批，再点一次显示全部", batchFilteredCount: "已按批次筛选 · {count} 篇",
+    itemMoveBatch: "移动到批次…", batchMoveNone: "等待整理里没有其他批次",
     projectUpdateCollage: "封面组合", projectChangesSaved: "{changes}已保存"
   };
   return String(fallback[key] || key).replace(/\{(\w+)\}/g, (_, k) => vars?.[k] ?? `{${k}}`);
@@ -1361,20 +1363,30 @@ function renderCardsView() {
   // 回收站按「删得多近」排：刚删的在最上面，撤销起来最顺手。
   if (trashMode) visible.sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0));
   else visible.sort(customOrderComparator(scopedItems));
+  // 点组头只看这一批（再点同一个组头解除）。搜索与其它项目视图不分组，
+  // 筛选在那儿没有意义，顺手清掉，免得切回来时还挂着旧筛选。
+  if (activeBatchId !== null && (query || activeProject !== "unfiled")) activeBatchId = null;
+  if (activeBatchId !== null) {
+    visible = visible.filter((item) => (item.batchId || "") === activeBatchId);
+    // 该批条目全没了（都读了 / 删了 / 被挪走）：筛选自动解除，别留下空列表。
+    if (!visible.length) activeBatchId = null;
+  }
   // 计数要说清是「在哪找的」：搜索时报命中数，并写明是在全部收藏里、还是只在等待整理里找的
   // ——否则人在某个项目里会以为顶上那个数字还是这个项目的；收窄了范围更会以为全库都翻过了。
   if (trashMode) {
     countText.textContent = tr("trashCount", { count: visible.length });
+  } else if (activeBatchId !== null) {
+    countText.textContent = tr("batchFilteredCount", { count: visible.length });
   } else {
     countText.textContent = query
       ? tr(inboxOnly ? "searchCountInbox" : "searchCount", { count: visible.length, unfinished: visible.filter((item) => item.status !== "done").length })
       : tr("scopedCount", { count: scopedItems.length, unfinished: scopedItems.filter((item) => item.status !== "done").length });
   }
 
-  // 换了项目 / 搜索词 / 阅读筛选 / 排序 / 搜索范围 = 换了一批东西，分页回到第一页；
+  // 换了项目 / 搜索词 / 阅读筛选 / 排序 / 搜索范围 / 批次筛选 = 换了一批东西，分页回到第一页；
   // 只是条目内容或数量变了（标已读、改标题、别的设备同步过来），保留已经翻到的那一页——
   // 否则用户在第三页标一下已读，整页就跳回顶部了。
-  const scopeKey = [activeProject, query, filter, sort, searchScope].join("\u0001");
+  const scopeKey = [activeProject, query, filter, sort, searchScope, activeBatchId].join("\u0001");
   if (scopeKey !== visibleScopeKey) {
     visibleScopeKey = scopeKey;
     renderLimit = LIBRARY_PAGE_SIZE;
@@ -1868,6 +1880,9 @@ function renderCards(visible, start, token) {
 // 组头带「从已打开的窗口识别」——按当前所有窗口的标签网址把它们补成一批。
 // 身份锚在批次上而不是 windowId 上：窗口关了、重启了都认得出。
 let batchHeaderMap = new Map();
+// 点组头只看这一批：null = 不筛选；"" = 筛选「更早收藏」；其余 = 该 batchId。
+// 搜索 / 离开等待整理时自动清掉（筛选在那儿没有意义），见 renderCardsView。
+let activeBatchId = null;
 let batchHeadersDirty = false;
 
 function clearBatchHeaders() {
@@ -1884,9 +1899,17 @@ function formatBatchTime(batchId) {
   return tr("batchDate", { y: d.getFullYear(), m: d.getMonth() + 1, day: d.getDate(), hm: `${pad(d.getHours())}:${pad(d.getMinutes())}` });
 }
 
-function buildBatchHeader(label, legacy) {
+function buildBatchHeader(label, legacy, batchKey = "") {
   const head = document.createElement("div");
   head.className = "batch-head";
+  if (activeBatchId === batchKey) head.classList.add("is-active");
+  head.dataset.batchKey = batchKey;
+  // 组头本身就是「只看这一批」的开关：点进去，再点出来。
+  head.title = tr("batchHeadHint");
+  head.addEventListener("click", () => {
+    activeBatchId = activeBatchId === batchKey ? null : batchKey;
+    renderCardsView();
+  });
   const text = document.createElement("span");
   text.className = "batch-head-label";
   text.textContent = label;
@@ -1896,7 +1919,11 @@ function buildBatchHeader(label, legacy) {
     button.type = "button";
     button.className = "batch-identify";
     button.textContent = tr("batchIdentify");
-    button.addEventListener("click", identifyLegacyBatch);
+    // 别让「识别」把组头的筛选也触发一遍。
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      identifyLegacyBatch();
+    });
     head.appendChild(button);
   }
   return head;
@@ -1925,7 +1952,7 @@ function syncBatchHeaders(visible) {
     const label = legacy
       ? tr("batchLegacy", { count })
       : tr("batchHeader", { time: formatBatchTime(item.batchId), count });
-    const head = buildBatchHeader(label, legacy);
+    const head = buildBatchHeader(label, legacy, key);
     const card = cardMap.get(item.id);
     if (card && card.parentNode === grid) grid.insertBefore(head, card);
     batchHeaderMap.set(item.id, head);
@@ -2976,6 +3003,8 @@ function openItemMenu(itemId, x, y) {
   } else {
     menu.append(
       menuItem(tr("itemEdit"), "pencil", () => editItem(item)),
+      // 批次只在等待整理里分组，菜单项也只在那儿出现；搜索结果里没有批次概念。
+      ...(!query && activeProject === "unfiled" ? [menuItem(tr("itemMoveBatch"), "batch", () => openBatchMoveMenu(item, x, y))] : []),
       menuItem(picked ? tr("itemDeselect") : tr("itemSelect"), picked ? "deselect" : "multi", () => startMultiSelect(item.id, card, !picked)),
       menuItem(tr("delete"), "trash", () => deleteItem(item.id), true)
     );
@@ -2990,6 +3019,57 @@ async function openItemInNewTab(item) {
   const target = safeTarget(item.url);
   if (!target) { showToast(tr("invalidUrlShort")); return; }
   await chrome.tabs.create({ url: target, active: false, openerTabId: libraryTabId || undefined });
+}
+
+// 右键菜单「移动到批次…」：把这一篇挪进等待整理里已有的另一批，或移出批次
+// 归进「更早收藏」。只改 batchId、不动排序——组头按相邻变化重算，这一篇会
+// 出现在目标批次组里（组内位置由当前排序决定，不强插到末尾）。
+function openBatchMoveMenu(item, x, y) {
+  closeFolderMenu();
+  const menu = document.createElement("div");
+  menu.className = "folder-menu";
+  menu.setAttribute("role", "menu");
+  const title = document.createElement("p");
+  title.className = "folder-menu-title";
+  const heading = (item.title || "").trim() || item.source || tr("itemFallback");
+  title.textContent = heading.length > 20 ? `${heading.slice(0, 20)}…` : heading;
+  title.title = heading;
+  menu.append(title);
+  // 候选 = 等待整理里现在有的批次，不含这一篇自己所在的批；批次号里编着收藏
+  // 时间戳，倒序就是「最近收的在前」；「更早收藏」（key 为空）解析不出时间，自然垫底。
+  const counts = new Map();
+  for (const entry of items) {
+    if (entry.deletedAt || entry.projectId) continue;
+    const key = entry.batchId || "";
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  const ownKey = item.batchId || "";
+  const batchTime = (key) => Number((/^b-(\d+)-/.exec(key) || [])[1]) || 0;
+  const options = [...counts.keys()].filter((key) => key !== ownKey)
+    .sort((a, b) => batchTime(b) - batchTime(a));
+  if (!options.length) {
+    const empty = document.createElement("p");
+    empty.className = "folder-menu-title";
+    empty.textContent = tr("batchMoveNone");
+    menu.append(empty);
+  } else {
+    for (const key of options) {
+      const label = key
+        ? tr("batchHeader", { time: formatBatchTime(key), count: counts.get(key) })
+        : tr("batchLegacy", { count: counts.get(key) });
+      menu.append(menuItem(label, key ? "batch" : "restore", () => moveItemToBatch(item.id, key || null)));
+    }
+  }
+  document.body.append(menu);
+  positionMenu(menu, x, y);
+  folderMenu = menu;
+  requestAnimationFrame(() => menu.classList.add("is-open"));
+}
+
+async function moveItemToBatch(itemId, batchId) {
+  // batchId 为 null = 移出批次（归「更早收藏」）。写失败时 updateItem 自己
+  // 会弹「操作失败」并保持内存不变，这里不用重复兜底。
+  await updateItem(itemId, { batchId: batchId || null });
 }
 
 // 菜单贴边时自动往回收，保证整块完整可见（项目菜单和收藏菜单共用）。
@@ -3033,7 +3113,9 @@ function menuItem(label, icon, onPick, danger = false) {
     // 下面几个是「单篇收藏菜单」用的：
     open: "M14 5h5v5M19 5l-8 8M17 13v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h5",
     multi: "M3.5 6.5h7v7h-7zM13.5 6.5h7v7h-7zM5 10l1.6 1.6L9 8",
-    deselect: "M3.5 6.5h7v7h-7zM5.5 8.6l3 2.8M8.5 8.6l-3 2.8M14 10h6"
+    deselect: "M3.5 6.5h7v7h-7zM5.5 8.6l3 2.8M8.5 8.6l-3 2.8M14 10h6",
+    // 三条长短不一的横线：批次分组（一叠一起收进来的）。
+    batch: "M4 6h16M4 12h16M4 18h9"
   };
   const text = document.createElement("span");
   text.textContent = label;

@@ -43,8 +43,23 @@
 | — | 2026-12-09 | 修 bug | 三轮审计 5 项：浮层确认失败静默关闭、同窗口旧浮层收错批次、进度条批次号跨 SW 重启失效、删项目拿旧快照整表写回、换封面分两次写 | `picker-ui.js` `content-folder-picker.js` `background.js` `library.js` `sidepanel.js` | `picker-reopen.test.js` / `save-all-tabs.test.js` / `save-progress.test.js` / `project-delete.test.js` 追加；`cover-save-failure.test.js` 重写；新增 `tests/helpers/project-delete.js` |
 | — | 2026-12-10 | 新功能 | 收藏批次：等待整理按批分组，存量可「从已打开的窗口识别」归批 | `background.js` `library.js` `library.css` `i18n.js` `webdav-sync-core.js` | `batch-group.test.js`（17 项）、`batch-identify.test.js`（13 项）；`card-order.test.js` / `save-all-tabs.test.js` / `save-single-page.test.js` / `webdav-sync-core.test.js` 追加 |
 | — | 2026-12-10 | 修 bug | 「展开全屏」的收藏库跟人走：从侧栏点开时挪到调用方窗口，不再把焦点拽回旧窗口 | `background.js` `sidepanel.js` | `open-library-window.test.js`（13 项，切真实 openLibrary） |
+| — | 2026-12-12 | 新功能 | 批次交互：点击组头筛选该批（再点解除）+ 右键「移动到批次…」手动换批/移出 | `library.js` `library.css` `i18n.js` | `batch-interactions.test.js`（22 项，切真实 mutateItems；含写失败回滚） |
 
 ---
+
+## 未发布 — 批次交互：点击组头看一批、手动挪批次（2026-12-12）
+
+### 根因与取舍
+
+1.78.0 的批次组头只是静态界标：用户一键收藏一整窗后，没法「专心看这一批」，也没法把漏收/单篇收的条目挪进那一批——批次完全靠收藏动作自动打，用户没有手动归队的手段。两个交互一起补：
+- **筛选**：`activeBatchId`（null=不筛、""=更早收藏、其余=batchId）。点组头 toggle，搜索/离开等待整理自动清；组头 `is-active` 高亮 + 计数换「已按批次筛选 · N 篇」。筛选过滤加在 `renderCardsView` 的 sort 之后、`scopeKey` 里带上 `activeBatchId`（换筛选=换一批东西，分页回第一页）。
+- **挪批次**：右键菜单「移动到批次…」只在 `activeProject === "unfiled" && !query` 出现；候选 = 等待整理里的批次（按 batchId 里的时间戳倒序，「更早收藏」垫底），不含自己所在批。落库走既有 `updateItem` → `MUTATE_ITEMS`（update 分支 `{...patch}` 整体覆盖，`batchId: null` 即移出，同步层 `validValue` 本就放行 null）。
+
+踩坑两个：①挪动**只改 batchId 不动排序**——「排到该批末尾」要动 order 表，但非自定义排序模式位置由 savedAt 决定，改 order 反而和排序模式打架；组头按相邻变化重算，组内位置由当前排序决定，语义一致。②「移动到批次」写失败复用 `updateItem` 的乐观提交兜底（内存不变 + 「操作失败」），不另造一套。
+
+### 验证
+
+单测 97 个文件 97/97（81 秒）：新增 `batch-interactions.test.js`（22 项，helper 切真实 `mutateItems` 落库验证，覆盖筛选/解除/更早收藏筛选/搜索清筛选/换批落库/移出/写失败回滚/项目视图无菜单项）。反证四处精确红：①筛选过滤失效②点击恒选中不能解除③换批不落库④菜单项泄漏到项目视图；`git diff` 核对还原干净。e2e 6/6（209 秒，真 Chromium 装真扩展）。
 
 ## 未发布 — 收藏批次：等待整理按批分组（2026-12-10）
 
